@@ -1,0 +1,72 @@
+namespace hemoglot
+
+priv fn bundle(locale: str, source: str) -> Bundle {
+    let out = Bundle.new(locale)
+    out.set_isolating(false)
+    let problems = out.add_resource(parse(source))
+    assert problems.len() == 0
+    out
+}
+
+priv fn french_then_english() -> Localization {
+    Localization.new([
+        bundle("fr", "hello = Bonjour\nfiles = { $$n ->\n    [one] { $$n } fichier\n   *[other] { $$n } fichiers\n}\nlogin = Connexion\n"),
+        bundle("en", "hello = Hello\nbye = Goodbye\nlogin = Sign in\n    .title = Sign in to { -app }\nfiles = { $$n ->\n    [one] { $$n } file\n   *[other] { $$n } files\n}\n-app = Hemoglot\n"),
+    ])
+}
+
+test "a message comes from the first bundle that has it" {
+    let l = french_then_english()
+    let args: Map<str, Value> = Map.new()
+    let errors: Vec<Error> = []
+    assert l.format("hello", args, mut errors) == "Bonjour"
+    assert errors.len() == 0
+    assert l.format("bye", args, mut errors) == "Goodbye"
+    assert errors.len() == 1 && errors[0].kind == .UnknownMessage && errors[0].name == "bye" && errors[0].locale == "fr"
+}
+
+test "each bundle formats by its own locale" {
+    let l = french_then_english()
+    let args: Map<str, Value> = Map.new()
+    args.insert("n", Value.float(1.5))
+    let errors: Vec<Error> = []
+    // 1.5 is singular in French, and written with a comma.
+    assert l.format("files", args, mut errors) == "1,5 fichier"
+}
+
+test "an attribute is not taken from a later bundle" {
+    let l = french_then_english()
+    let args: Map<str, Value> = Map.new()
+    let errors: Vec<Error> = []
+    assert l.format_attribute("login", "title", args, mut errors) == "{login.title}"
+    assert errors.len() == 1 && errors[0].kind == .UnknownAttribute && errors[0].locale == "fr"
+}
+
+test "a message no bundle has" {
+    let l = french_then_english()
+    let args: Map<str, Value> = Map.new()
+    let errors: Vec<Error> = []
+    assert l.format("nothing", args, mut errors) == "{nothing}"
+    assert errors.len() == 2 && errors[0].locale == "fr" && errors[1].locale == "en"
+    let empty = Localization.new([])
+    let found: Vec<Error> = []
+    assert empty.format_attribute("a", "b", args, mut found) == "{a.b}"
+    assert found.len() == 1
+}
+
+test "which locale a message is shown in" {
+    let l = french_then_english()
+    assert l.has_message("bye") && !l.has_message("nothing")
+    assert (l.locale_of("hello") ?? "") == "fr"
+    assert (l.locale_of("bye") ?? "") == "en"
+    assert l.locale_of("nothing") is .None
+}
+
+test "loading errors carry the locale" {
+    let out = Bundle.new("de")
+    let problems = out.add_resource(parse("a = 1\na = 2\n=\n"))
+    assert problems.len() == 2
+    for problem in problems {
+        assert problem.locale == "de"
+    }
+}

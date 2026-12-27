@@ -1,0 +1,264 @@
+// Choosing locales: fluent-langneg's algorithm, a variant of RFC 4647 extended
+// filtering that knows each language's likely script and region.
+//
+// Ported to Blood from fluent.js (fluent-langneg/src), commit 9a925d2, and
+// changed. Copyright 2013 Mozilla Foundation and others. Apache-2.0.
+namespace hemoglot
+
+@derive(Copy, Eq)
+pub enum Strategy {
+    /// Every available locale that suits any requested one.
+    Filtering,
+    /// The best available locale for each requested one.
+    Matching,
+    /// The one best available locale.
+    Lookup,
+}
+
+/// The available locales that suit the requested ones, best first, spelled as in
+/// `available`. `default_locale` is added at the end if it is not there already;
+/// with `Lookup` it is the answer only when nothing else is. Tags that are not
+/// locales are skipped.
+pub fn negotiate(requested: Vec<str>, available: Vec<str>, strategy: Strategy, default_locale: Option<str>) -> Vec<str> {
+    let found = filter_matches(requested, available, strategy)
+    if default_locale is .Some(fallback) {
+        let wanted = if strategy == .Lookup { found.is_empty() } else { !found.contains(fallback) }
+        if wanted { found.push(fallback.clone()) }
+    }
+    found
+}
+
+/// The locales of an `Accept-Language` header, most wanted first.
+pub fn accepted_languages(header: str) -> Vec<str> {
+    let entries: Vec<Weighted> = []
+    for part in header.split(",") {
+        let pieces = part.split(";")
+        let tag: str = pieces[0].trim().clone()
+        if tag.is_empty() { continue }
+        let weight = if pieces.len() > 1 { quality(pieces[1]) } else { 1.0 }
+        entries.push(Weighted { tag: move tag, weight, position: entries.len() })
+    }
+    // Equal weights keep the header's order.
+    entries.sort_by(by_weight)
+    let out: Vec<str> = []
+    for entry in entries {
+        out.push(entry.tag.clone())
+    }
+    out
+}
+
+priv struct Weighted {
+    tag: str
+    weight: f64
+    position: u64
+}
+
+priv fn by_weight(a: Weighted, b: Weighted) -> Ordering {
+    if a.weight > b.weight { return .Less }
+    if a.weight < b.weight { return .Greater }
+    a.position.cmp(b.position)
+}
+
+/// The value of a `q=` parameter; 1 for any other parameter, 0 if unreadable.
+priv fn quality(parameter: str) -> f64 {
+    let cut = parameter.find("=") ?? parameter.len()
+    let name = parameter[..cut].trim()
+    if cut == parameter.len() || (name != "q" && name != "Q") { return 1.0 }
+    std.num.parse_f64(parameter[cut + 1..].trim()) catch { std.Malformed { .. } => 0.0 }
+}
+
+/// The parts of a locale tag; empty where absent.
+priv struct Tag {
+    language: str
+    script: str
+    territory: str
+    /// Sorted and joined with `-`.
+    variants: str
+}
+
+priv fn all_letters(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= 'a' && c <= 'z') { return false }
+    }
+    true
+}
+
+priv fn all_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+priv fn all_alphanumeric(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// Reads a tag, taking `_` for `-`, a leading `*` for any language and other
+/// `*` subtags as absent. Extensions are ignored.
+priv fn parse_tag(locale: str) -> Option<Tag> {
+    let text = normalized_tag(locale)
+    if text.starts_with("*") { text = "und${text[1..]}" }
+    let parts = text.replace("-*", "").split("-")
+    let language: str = parts[0].clone()
+    let length = language.len()
+    if !(length >= 2 && length <= 8 && length != 4 && all_letters(language)) { return .None }
+
+    let tag = Tag { language: move language, script: "", territory: "", variants: "" }
+    let at: u64 = 1
+    if at < parts.len() && parts[at].len() == 4 && all_letters(parts[at]) {
+        let script: str = parts[at].clone()
+        let first = std.text.ascii_upper_str(script[..1].clone()).clone()
+        tag.script = "$first${script[1..]}"
+        at += 1
+    }
+    if at < parts.len() && ((parts[at].len() == 2 && all_letters(parts[at])) || (parts[at].len() == 3 && all_digits(parts[at]))) {
+        tag.territory = std.text.ascii_upper_str(parts[at])
+        at += 1
+    }
+    let variants: Vec<str> = []
+    while at < parts.len() {
+        let part: str = parts[at].clone()
+        // A single character starts an extension.
+        if part.len() == 1 { break }
+        let numbered = part.len() == 4 && all_digits(part[..1])
+        if !all_alphanumeric(part) || !(numbered || (part.len() >= 5 && part.len() <= 8)) { return .None }
+        variants.push(move part)
+        at += 1
+    }
+    variants.sort()
+    tag.variants = std.text.join(variants, "-")
+
+    // Replace an old language code, keeping what the tag already says.
+    if language_alias(tag.language) is .Some(replacement) {
+        let new = replacement.split("-")
+        tag.language = new[0].clone()
+        for i in 1..new.len() {
+            if new[i].len() == 4 {
+                if tag.script.is_empty() { tag.script = new[i].clone() }
+            } else if tag.territory.is_empty() {
+                tag.territory = new[i].clone()
+            }
+        }
+    }
+    .Some(move tag)
+}
+
+/// Fills in the likely script and region (and, for `und`, language).
+priv fn maximize(tag: Tag) -> Tag {
+    // The script tells more about a language than the region does.
+    let keys: Vec<str> = []
+    if !tag.script.is_empty() && !tag.territory.is_empty() { keys.push("${tag.language}-${tag.script}-${tag.territory}") }
+    if !tag.script.is_empty() { keys.push("${tag.language}-${tag.script}") }
+    if !tag.territory.is_empty() { keys.push("${tag.language}-${tag.territory}") }
+    keys.push(tag.language.clone())
+    let full = Tag { language: tag.language.clone(), script: tag.script.clone(), territory: tag.territory.clone(), variants: tag.variants.clone() }
+    for key in keys {
+        let .Some(likely) = likely_subtags(key) else { continue }
+        let parts = likely.split("-")
+        if full.language == "und" && !parts[0].is_empty() { full.language = parts[0].clone() }
+        for i in 1..parts.len() {
+            if parts[i].len() == 4 {
+                if full.script.is_empty() { full.script = parts[i].clone() }
+            } else if full.territory.is_empty() {
+                full.territory = parts[i].clone()
+            }
+        }
+        break
+    }
+    full
+}
+
+/// Whether the available tag covers the requested one. A part the available tag
+/// leaves out covers anything; with `range`, so does one the request leaves out.
+priv fn covers(available: Tag, requested: Tag, range: bool) -> bool {
+    (available.language == requested.language || available.language == "und" || (range && requested.language == "und"))
+        && (available.script == requested.script || available.script.is_empty() || (range && requested.script.is_empty()))
+        && (available.territory == requested.territory || available.territory.is_empty() || (range && requested.territory.is_empty()))
+}
+
+/// The available locales not yet chosen.
+priv struct Candidate {
+    name: str
+    tag: Tag
+    taken: bool
+}
+
+/// One round of matching: how a candidate must relate to the request.
+@derive(Copy, Eq)
+priv enum Rule {
+    Exact,
+    /// Covers the request, with the same variants or none.
+    Covers,
+    /// Same language, script and region, any variant.
+    Related,
+    /// Covers the request's language and script at their likely region.
+    Likely,
+    /// Same language and script, any region.
+    AnyRegion,
+}
+
+/// Takes the candidates that satisfy `rule`, in order. Answers whether the
+/// search for this request is over, which it is after one find unless filtering.
+priv fn take_matches(mut candidates: Vec<Candidate>, mut found: Vec<str>, wanted: str, requested: Tag, variants: str, rule: Rule, strategy: Strategy) -> bool {
+    for i in 0..candidates.len() {
+        if candidates[i].taken { continue }
+        let suits = match rule {
+            .Exact => std.text.ascii_lower_str(candidates[i].name) == wanted,
+            .Covers => covers(candidates[i].tag, requested, false) && (candidates[i].tag.variants == variants || candidates[i].tag.variants.is_empty()),
+            .Related => covers(candidates[i].tag, requested, true),
+            .Likely => covers(candidates[i].tag, requested, false),
+            .AnyRegion => {
+                let anywhere = Tag { language: requested.language.clone(), script: requested.script.clone(), territory: "", variants: "" }
+                covers(candidates[i].tag, anywhere, true)
+            }
+        }
+        if !suits { continue }
+        candidates[i].taken = true
+        found.push(candidates[i].name.clone())
+        if strategy != .Filtering { return true }
+    }
+    false
+}
+
+priv fn filter_matches(requested: Vec<str>, available: Vec<str>, strategy: Strategy) -> Vec<str> {
+    let candidates: Vec<Candidate> = []
+    let seen: Set<str> = Set.new()
+    for name in available {
+        if !seen.insert(name.clone()) { continue }
+        if parse_tag(name) is .Some(tag) {
+            candidates.push(Candidate { name: name.clone(), tag: copy_tag(tag), taken: false })
+        }
+    }
+
+    let found: Vec<str> = []
+    for wanted in requested {
+        let .Some(asked) = parse_tag(wanted) else { continue }
+        if match_one(mut candidates, mut found, wanted, asked, strategy) && strategy == .Lookup { break }
+    }
+    found
+}
+
+priv fn copy_tag(tag: Tag) -> Tag {
+    Tag { language: tag.language.clone(), script: tag.script.clone(), territory: tag.territory.clone(), variants: tag.variants.clone() }
+}
+
+/// The rounds for one requested locale, from the closest to the loosest.
+priv fn match_one(mut candidates: Vec<Candidate>, mut found: Vec<str>, wanted: str, asked: Tag, strategy: Strategy) -> bool {
+    let lower = std.text.ascii_lower_str(wanted)
+    if take_matches(mut candidates, mut found, lower, asked, asked.variants, .Exact, strategy) { return true }
+    if take_matches(mut candidates, mut found, lower, asked, asked.variants, .Covers, strategy) { return true }
+    let full = maximize(asked)
+    if take_matches(mut candidates, mut found, lower, full, asked.variants, .Covers, strategy) { return true }
+    if take_matches(mut candidates, mut found, lower, full, asked.variants, .Related, strategy) { return true }
+    let bare = Tag { language: full.language.clone(), script: full.script.clone(), territory: "", variants: "" }
+    let usual = maximize(bare)
+    if take_matches(mut candidates, mut found, lower, usual, asked.variants, .Likely, strategy) { return true }
+    take_matches(mut candidates, mut found, lower, usual, asked.variants, .AnyRegion, strategy)
+}

@@ -1,0 +1,71 @@
+/// Hemoglot banner: the name, and one message as five bundles print it.
+/// Every sentence is Hemoglot's own output. Layout: 960 x 320 points.
+/// Render: ./target/hemoglot_banner --size 1920x640 --scale 2 --still banner.png --at f0
+namespace bloodshot.hemoglot_banner
+
+priv const BG: ui.Color = ui.Color.srgb(17u8, 14u8, 19u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(244u8, 238u8, 228u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(140u8, 130u8, 142u8, 1.0)
+priv const LINE: ui.Color = ui.Color.srgb(44u8, 37u8, 48u8, 1.0)
+priv const RED: ui.Color = ui.Color.srgb(232u8, 66u8, 82u8, 1.0)
+priv const CHIP: ui.Color = ui.Color.srgb(146u8, 36u8, 54u8, 1.0)
+
+priv fn put(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
+    bloodshot.draw_text_spec(mut v, mut stage, key, text, bloodshot.TextSpec { x, y, size_pt: size, face, ink })
+}
+
+priv fn panel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+@derive(Copy)
+pub struct Banner {}
+
+impl bloodshot.Painter for Banner {
+    fn draw(b: Banner, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let root_st = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            put(mut v, mut stage, "name", "Hemoglot", 56.0, 76.0, 80.0, ui.FACE_BOLD, PAPER)
+            panel(mut v, "drop", 60.0, 190.0, 56.0, 4.0, 2.0, RED)
+            put(mut v, mut stage, "tag", "Project Fluent localization for Blood", 58.0, 214.0, 19.0, ui.FACE_MEDIUM, DIM)
+
+            let cats = ["other", "other", "few", "two", "other"]
+            let said = [
+                "You have 2 unread messages."
+                "Vous avez 2 messages non lus."
+                "Masz 2 nieprzeczytane wiadomości."
+                "لديك رسالتان غير مقروءتين."
+                "未読メッセージが2件あります。"
+            ]
+            for i in 0..5 {
+                let y = 52.0 + i.to_f32() * 46.0
+                if i > 0 { panel(mut v, "sep$i", 522.0, y - 11.0, 382.0, 1.0, 0.0, LINE) }
+                let cat = cats[i]
+                let hot: ui.Color = if i == 2 || i == 3 { CHIP } else { LINE }
+                panel(mut v, "chip$i", 522.0, y + 2.0, 54.0, 20.0, 10.0, hot)
+                put(mut v, mut stage, "cat$i", cat, 549.0 - cat.len().to_f32() * 3.3, y + 5.0, 11.0, ui.FACE_MONO, PAPER)
+                put(mut v, mut stage, "said$i", said[i], 594.0, y, 18.0, ui.FACE_MEDIUM, PAPER)
+            }
+        }
+    }
+}
+
+pub fn hemoglot_banner_scene() -> bloodshot.Scene<Banner> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Banner")
+    seq.seek(bloodshot.ms(100))
+    bloodshot.Scene<Banner> {
+        title: "Hemoglot banner", duration_ns: bloodshot.ms(100), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Banner {}
+        audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(hemoglot_banner_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Hemoglot banner: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+namespace hemoglot
+
+/// What a variable holds and what a function takes and returns.
+pub enum Value {
+    Str(str),
+    Number(Number),
+    DateTime(DateTime),
+    /// No value: formatting it shows a fallback.
+    None,
+}
+
+/// A number with the formatting options that travel with it.
+@derive(Copy)
+pub struct Number {
+    pub amount: Amount
+    pub options: NumberOptions
+}
+
+@derive(Copy)
+pub enum Amount {
+    Int(i64),
+    Float(f64),
+}
+
+@derive(Copy, Default)
+pub struct NumberOptions {
+    pub minimum_integer_digits: Option<u8>
+    pub minimum_fraction_digits: Option<u8>
+    pub maximum_fraction_digits: Option<u8>
+    /// Either significant-digit option overrides the two fraction options.
+    pub minimum_significant_digits: Option<u8>
+    pub maximum_significant_digits: Option<u8>
+    /// Leaves out the group separators.
+    pub no_grouping: bool
+    /// Selects ordinal instead of cardinal plural categories.
+    pub ordinal: bool
+}
+
+pub fn Value.int(n: i64) -> Value {
+    .Number(Number { amount: .Int(n), options: NumberOptions.default() })
+}
+
+pub fn Value.float(n: f64) -> Value {
+    .Number(Number { amount: .Float(n), options: NumberOptions.default() })
+}
+
+/// What a function receives.
+pub struct Args {
+    pub positional: Vec<Value>
+    pub named: Map<str, Value>
+    pub locale: str
+}
+
+/// A function's refusal of its arguments.
+pub struct FunctionError {
+    pub message: str
+}

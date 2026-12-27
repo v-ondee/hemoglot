@@ -1,0 +1,118 @@
+namespace hemoglot
+
+/// A parsed FTL file.
+pub struct Resource {
+    pub body: Vec<Entry>
+}
+
+pub enum Entry {
+    Message(Message),
+    Term(Term),
+    Comment(str),
+    GroupComment(str),
+    ResourceComment(str),
+    Junk(Junk),
+}
+
+pub struct Message {
+    pub id: str
+    pub value: Option<Pattern>
+    pub attributes: Vec<Attribute>
+    pub comment: Option<str>
+}
+
+pub struct Term {
+    /// Without the leading `-`.
+    pub id: str
+    pub value: Pattern
+    pub attributes: Vec<Attribute>
+    pub comment: Option<str>
+}
+
+pub struct Attribute {
+    pub id: str
+    pub value: Pattern
+}
+
+pub struct Pattern {
+    pub elements: Vec<Element>
+}
+
+pub enum Element {
+    Text(str),
+    Placeable(Expression),
+}
+
+/// Literals keep their source text: escapes are not processed here.
+pub enum Expression {
+    StringLiteral(str),
+    NumberLiteral(str),
+    MessageReference { id: str, attribute: Option<str> },
+    TermReference { id: str, attribute: Option<str>, arguments: Option<CallArguments> },
+    VariableReference(str),
+    FunctionReference { id: str, arguments: CallArguments },
+    Select { selector: Box<Expression>, variants: Vec<Variant> },
+    Placeable(Box<Expression>),
+}
+
+pub struct Variant {
+    pub key: VariantKey
+    pub value: Pattern
+    pub is_default: bool
+}
+
+pub enum VariantKey {
+    Identifier(str),
+    Number(str),
+}
+
+pub struct CallArguments {
+    pub positional: Vec<Expression>
+    pub named: Vec<NamedArgument>
+}
+
+pub struct NamedArgument {
+    pub name: str
+    pub value: Literal
+}
+
+pub enum Literal {
+    Str(str),
+    Number(str),
+}
+
+/// Text the parser could not read, with the reasons.
+pub struct Junk {
+    pub content: str
+    pub annotations: Vec<Annotation>
+}
+
+pub struct Annotation {
+    /// An `@fluent/syntax` error code such as `E0003`.
+    pub code: str
+    pub arguments: Vec<str>
+    pub message: str
+    /// Byte offset into the source.
+    pub offset: u64
+}
+
+/// A 0-based line and column. Columns count bytes.
+@derive(Copy, Eq)
+pub struct Position {
+    pub line: u64
+    pub column: u64
+}
+
+pub fn line_column(source: str, offset: u64) -> Position {
+    let at = Position { line: 0, column: 0 }
+    for i in 0..offset {
+        if i >= source.len() { break }
+        if source.byte(i) == '\n' {
+            at.line += 1
+            at.column = 0
+        } else {
+            at.column += 1
+        }
+    }
+    at
+}

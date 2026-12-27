@@ -1,0 +1,364 @@
+// Turns patterns into strings, as docs/spec/resolution.md describes.
+namespace hemoglot
+
+/// How many placeables one format call may expand, references included.
+pub const MAX_PLACEABLES: u64 = 100
+
+/// The state of one format call.
+priv struct Scope {
+    errors: Vec<Error>
+    /// The messages, terms and attributes being resolved, outermost first.
+    path: Vec<str>
+    placeables: u64
+    abandoned: bool
+    /// Set inside a term: the only variables it can see.
+    term_args: Option<Map<str, Value>>
+}
+
+/// The result of an expression.
+priv enum Resolved {
+    Value(Value),
+    /// Shown as `{fallback}`.
+    Missing(str),
+}
+
+/// The value of a message. Always returns something to show.
+pub fn Bundle.format(b: Bundle, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let first = errors.len()
+    let text = format_message(b, id, args, mut errors)
+    stamp(b.locale, mut errors, first)
+    text
+}
+
+priv fn format_message(b: Bundle, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let .Some(message) = b.messages.get_view(id) else {
+        errors.push(failure(.UnknownMessage, id))
+        return "{$id}"
+    }
+    let .Some(value) = message.value else {
+        errors.push(failure(.NoValue, id))
+        return "{$id}"
+    }
+    format_pattern(b, id, value, args, mut errors)
+}
+
+/// The value of a message's attribute.
+pub fn Bundle.format_attribute(b: Bundle, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let first = errors.len()
+    let text = format_message_attribute(b, id, attr, args, mut errors)
+    stamp(b.locale, mut errors, first)
+    text
+}
+
+priv fn format_message_attribute(b: Bundle, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let name = "$id.$attr"
+    let .Some(message) = b.messages.get_view(id) else {
+        errors.push(failure(.UnknownMessage, id))
+        return "{$name}"
+    }
+    for attribute in message.attributes {
+        if attribute.id == attr { return format_pattern(b, name, attribute.value, args, mut errors) }
+    }
+    errors.push(failure(.UnknownAttribute, name))
+    "{$name}"
+}
+
+priv fn format_pattern(b: Bundle, name: str, value: Pattern, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let scope = Scope { errors: [], path: [], placeables: 0, abandoned: false, term_args: .None }
+    scope.path.push(name.clone())
+    let text = resolve_pattern(b, args, mut scope, value)
+    errors.append_move(std.mem.take(mut scope.errors))
+    if scope.abandoned { return "{???}" }
+    text
+}
+
+priv fn note(mut scope: Scope, kind: ErrorKind, name: str) {
+    scope.errors.push(failure(kind, name))
+}
+
+priv fn resolve_pattern(b: Bundle, args: Map<str, Value>, mut scope: Scope, value: Pattern) -> str {
+    let out = ""
+    let several = value.elements.len() > 1
+    for element in value.elements {
+        if scope.abandoned { break }
+        match element {
+            .Text(text) => {
+                if b.transform is .Some(transform) {
+                    let run = transform.run
+                    out.push(run(text))
+                } else {
+                    out.push(text)
+                }
+            }
+            .Placeable(inner) => {
+                scope.placeables += 1
+                if scope.placeables > MAX_PLACEABLES {
+                    scope.abandoned = true
+                    note(mut scope, .TooManyPlaceables, "")
+                    break
+                }
+                let isolate = b.isolating && several && needs_isolation(inner)
+                if isolate { out.push("\u{2068}") }
+                let resolved = resolve(b, args, mut scope, inner)
+                out.push(show(b, move resolved))
+                if isolate { out.push("\u{2069}") }
+            }
+        }
+    }
+    out
+}
+
+/// References and literals are the translator's own text, so their direction
+/// matches the surrounding pattern.
+priv fn needs_isolation(value: Expression) -> bool {
+    match value {
+        .MessageReference { .. } | .TermReference { .. } | .StringLiteral(_) => false,
+        _ => true,
+    }
+}
+
+priv fn show(b: Bundle, move resolved: Resolved) -> str {
+    match move resolved {
+        .Missing(fallback) => "{$fallback}",
+        .Value(value) => match move value {
+            .Str(text) => text,
+            .Number(n) => format_number(b.symbols, n),
+            .DateTime(at) => {
+                if b.date_formatter is .Some(formatter) {
+                    let run = formatter.run
+                    run(b.locale, at).clone()
+                } else {
+                    iso_date_time(at)
+                }
+            }
+            .None => "{???}",
+        },
+    }
+}
+
+priv fn resolve(b: Bundle, args: Map<str, Value>, mut scope: Scope, value: Expression) -> Resolved {
+    match value {
+        .StringLiteral(raw) => .Value(.Str(unescape(raw))),
+        .NumberLiteral(raw) => .Value(number_literal(raw)),
+        .VariableReference(name) => variable(args, mut scope, name),
+        .MessageReference { id, attribute } => message_reference(b, args, mut scope, id, attribute),
+        .TermReference { id, attribute, arguments } => term_reference(b, args, mut scope, id, attribute, arguments),
+        .FunctionReference { id, arguments } => function_reference(b, args, mut scope, id, arguments),
+        .Select { selector, variants } => select(b, args, mut scope, selector.view(), variants),
+        .Placeable(inner) => resolve(b, args, mut scope, inner.view()),
+    }
+}
+
+priv fn variable(args: Map<str, Value>, mut scope: Scope, name: str) -> Resolved {
+    if scope.term_args is .Some(own) {
+        // A term may be used without its parameters, so this is not an error.
+        if own.get_cloned(name) is .Some(found) && !(found is .None) { return .Value(move found) }
+        return .Missing("$$$name")
+    }
+    if args.get_cloned(name) is .Some(found) && !(found is .None) { return .Value(move found) }
+    note(mut scope, .UnknownVariable, name)
+    .Missing("$$$name")
+}
+
+priv fn message_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>) -> Resolved {
+    let name = reference_name("", id, attribute)
+    let .Some(message) = b.messages.get_view(id) else {
+        note(mut scope, .UnknownMessage, id)
+        return .Missing(move name)
+    }
+    if attribute is .Some(wanted) {
+        for found in message.attributes {
+            if found.id == wanted { return follow(b, args, mut scope, move name, found.value) }
+        }
+        note(mut scope, .UnknownAttribute, name)
+        return .Missing(move name)
+    }
+    let .Some(value) = message.value else {
+        note(mut scope, .NoValue, id)
+        return .Missing(move name)
+    }
+    follow(b, args, mut scope, move name, value)
+}
+
+priv fn term_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>, arguments: Option<CallArguments>) -> Resolved {
+    let name = reference_name("-", id, attribute)
+    let .Some(term) = b.terms.get_view(id) else {
+        note(mut scope, .UnknownTerm, "-$id")
+        return .Missing("-$id")
+    }
+    // Only named arguments reach a term.
+    let own: Map<str, Value> = Map.new()
+    if arguments is .Some(list) {
+        for pair in list.named {
+            own.insert(pair.name.clone(), literal_value(pair.value))
+        }
+    }
+    let outer = std.mem.replace(mut scope.term_args, .Some(move own))
+    let found: Resolved = .Missing(name.clone())
+    if attribute is .Some(wanted) {
+        let known = false
+        for candidate in term.attributes {
+            if candidate.id == wanted {
+                known = true
+                found = follow(b, args, mut scope, name.clone(), candidate.value)
+                break
+            }
+        }
+        if !known { note(mut scope, .UnknownAttribute, name) }
+    } else {
+        found = follow(b, args, mut scope, move name, term.value)
+    }
+    scope.term_args = move outer
+    found
+}
+
+priv fn reference_name(sigil: str, id: str, attribute: Option<str>) -> str {
+    if attribute is .Some(wanted) { return "$sigil$id.$wanted" }
+    "$sigil$id"
+}
+
+/// Resolves a referenced pattern unless it is already being resolved.
+priv fn follow(b: Bundle, args: Map<str, Value>, mut scope: Scope, move name: str, value: Pattern) -> Resolved {
+    if scope.path.contains(name) {
+        note(mut scope, .Cyclic, "")
+        return .Missing("???")
+    }
+    scope.path.push(move name)
+    let text = resolve_pattern(b, args, mut scope, value)
+    scope.path.truncate(scope.path.len() - 1)
+    .Value(.Str(move text))
+}
+
+priv fn function_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, arguments: CallArguments) -> Resolved {
+    let custom = b.functions.get_view(id)
+    if custom is .None && id != "NUMBER" && id != "DATETIME" {
+        note(mut scope, .UnknownFunction, "$id()")
+        return .Missing("$id()")
+    }
+
+    let positional: Vec<Value> = []
+    let first_missing: Option<str> = .None
+    for i in 0..arguments.positional.len() {
+        match move resolve(b, args, mut scope, arguments.positional[i]) {
+            .Value(value) => positional.push(move value),
+            .Missing(fallback) => {
+                if i == 0 { first_missing = .Some(move fallback) }
+                positional.push(.None)
+            }
+        }
+    }
+    let named: Map<str, Value> = Map.new()
+    for pair in arguments.named {
+        named.insert(pair.name.clone(), literal_value(pair.value))
+    }
+    let call = Args { positional, named, locale: b.locale.clone() }
+
+    let result: Result<Value, FunctionError> = if custom is .Some(function) {
+        let run = function.run
+        run(call).clone()
+    } else {
+        // The missing argument has already been reported.
+        if first_missing is .Some(fallback) { return .Missing("$id($fallback)") }
+        if id == "NUMBER" { number_builtin(call) } else { datetime_builtin(call) }
+    }
+    match move result {
+        .Ok(value) => {
+            if !(value is .None) { return .Value(move value) }
+        }
+        .Err(_) => {}
+    }
+    note(mut scope, .FunctionFailed, "$id()")
+    .Missing("$id()")
+}
+
+priv fn select(b: Bundle, args: Map<str, Value>, mut scope: Scope, selector: Expression, variants: Vec<Variant>) -> Resolved {
+    let chosen: Option<u64> = .None
+    if resolve(b, args, mut scope, selector) is .Value(value) {
+        for i in 0..variants.len() {
+            if matches(b.plurals, value, variants[i].key) {
+                chosen = .Some(i)
+                break
+            }
+        }
+    }
+    for i in 0..variants.len() {
+        let picked = if chosen is .Some(found) { i == found } else { variants[i].is_default }
+        if picked { return .Value(.Str(resolve_pattern(b, args, mut scope, variants[i].value))) }
+    }
+    .Missing("???")
+}
+
+priv fn matches(plurals: PluralRules, selector: Value, key: VariantKey) -> bool {
+    match selector {
+        .Str(text) => key is .Identifier(name) && name == text,
+        .Number(n) => match key {
+            .Number(raw) => number_literal(raw) is .Number(wanted) && equal_amounts(n.amount, wanted.amount),
+            .Identifier(name) => plural_category(plurals, n) == name,
+        },
+        .DateTime(_) | .None => false,
+    }
+}
+
+priv fn literal_value(value: Literal) -> Value {
+    match value {
+        .Str(raw) => .Str(unescape(raw)),
+        .Number(raw) => number_literal(raw),
+    }
+}
+
+/// A literal shows as many decimals as it was written with.
+priv fn number_literal(raw: str) -> Value {
+    let options = NumberOptions.default()
+    let amount: Amount = if raw.contains(".") {
+        let written = raw.len() - (raw.find(".") ?? 0) - 1
+        options.minimum_fraction_digits = .Some(std.num.min(written, 100).to_u8())
+        .Float(std.num.parse_f64(raw) ?? 0.0)
+    } else if (try std.num.parse_i64(raw)).ok() is .Some(whole) {
+        .Int(whole)
+    } else {
+        .Float(std.num.parse_f64(raw) ?? 0.0)
+    }
+    .Number(Number { amount, options })
+}
+
+/// Processes `\\`, `\"`, `\uXXXX` and `\UXXXXXX`; the parser has checked them.
+priv fn unescape(raw: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) != '\\' {
+            i += 1
+            continue
+        }
+        out.push(raw[from..i])
+        let kind = raw.byte(i + 1)
+        if kind == 'u' || kind == 'U' {
+            let digits: u64 = if kind == 'u' { 4 } else { 6 }
+            let code: u32 = 0
+            for k in 0..digits {
+                code = code * 16 + hex_value(raw.byte(i + 2 + k))
+            }
+            // Surrogates and values past the last code point are not characters.
+            let scalar = code < 0xD800 || (code > 0xDFFF && code <= 0x10FFFF)
+            std.text.push_scalar(mut out, if scalar { code } else { 0xFFFD })
+            i += 2 + digits
+        } else {
+            out.push(if kind == '"' { "\"" } else { "\\" })
+            i += 2
+        }
+        from = i
+    }
+    out.push(raw[from..])
+    out
+}
+
+priv fn hex_value(c: u8) -> u32 {
+    if c <= '9' {
+        (c - '0').to_u32()
+    } else if c <= 'F' {
+        (c - 'A').to_u32() + 10
+    } else {
+        (c - 'a').to_u32() + 10
+    }
+}

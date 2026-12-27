@@ -1,0 +1,151 @@
+namespace hemoglot
+
+/// The messages, terms and functions of one locale.
+pub struct Bundle {
+    priv locale: str
+    priv plurals: PluralRules
+    priv symbols: NumberSymbols
+    priv messages: Map<str, Message>
+    priv terms: Map<str, Term>
+    priv functions: Map<str, Function>
+    priv isolating: bool
+    priv transform: Option<Transform>
+    priv date_formatter: Option<DateFormatter>
+}
+
+@derive(Copy)
+priv struct Function {
+    run: fn(Args) -> Result<Value, FunctionError>
+}
+
+@derive(Copy)
+priv struct Transform {
+    run: fn(str) -> str
+}
+
+@derive(Copy)
+priv struct DateFormatter {
+    run: fn(str, DateTime) -> str
+}
+
+/// Something that went wrong while loading or formatting.
+pub struct Error {
+    pub kind: ErrorKind
+    /// The id, variable or function concerned, spelled as in FTL. Empty for
+    /// `Cyclic`, `TooManyPlaceables` and `Parse`.
+    pub name: str
+    /// Set for `Parse`.
+    pub annotation: Option<Annotation>
+    /// The locale of the bundle that reported it.
+    pub locale: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    UnknownVariable,
+    UnknownMessage,
+    UnknownTerm,
+    UnknownAttribute,
+    UnknownFunction,
+    NoValue,
+    FunctionFailed,
+    Cyclic,
+    TooManyPlaceables,
+    Overriding,
+    Parse,
+}
+
+pub fn Bundle.new(locale: str) -> Bundle {
+    Bundle {
+        locale: locale.clone(),
+        plurals: plural_rules(locale),
+        symbols: locale_symbols(locale),
+        messages: Map.new(),
+        terms: Map.new(),
+        functions: Map.new(),
+        isolating: true,
+        transform: .None,
+        date_formatter: .None,
+    }
+}
+
+/// Adds messages and terms, keeping the first definition of each id.
+pub fn Bundle.add_resource(mut b: Bundle, move r: Resource) -> Vec<Error> {
+    add_entries(mut b, move r, false)
+}
+
+/// Adds messages and terms, replacing earlier definitions.
+pub fn Bundle.add_resource_overriding(mut b: Bundle, move r: Resource) -> Vec<Error> {
+    add_entries(mut b, move r, true)
+}
+
+/// Registers a function, replacing a built-in of the same name.
+pub fn Bundle.add_function(mut b: Bundle, move name: str, f: fn(Args) -> Result<Value, FunctionError>) {
+    b.functions.insert(name, Function { run: f })
+}
+
+/// Whether placeables are wrapped in Unicode isolation marks. On by default.
+pub fn Bundle.set_isolating(mut b: Bundle, on: bool) {
+    b.isolating = on
+}
+
+/// A function applied to the translated text, not to inserted values.
+pub fn Bundle.set_transform(mut b: Bundle, f: fn(str) -> str) {
+    b.transform = .Some(Transform { run: f })
+}
+
+/// Sets how dates are written, given the bundle's locale. Without one they print
+/// as ISO 8601. `hemoglot_dates.install` calls this.
+pub fn Bundle.set_date_formatter(mut b: Bundle, f: fn(str, DateTime) -> str) {
+    b.date_formatter = .Some(DateFormatter { run: f })
+}
+
+/// The locale the bundle was made for.
+pub fn Bundle.locale(b: Bundle) -> str {
+    b.locale.clone()
+}
+
+pub fn Bundle.has_message(b: Bundle, id: str) -> bool {
+    b.messages.contains(id)
+}
+
+priv fn add_entries(mut b: Bundle, move r: Resource, overriding: bool) -> Vec<Error> {
+    let errors: Vec<Error> = []
+    for entry in move r.body {
+        match move entry {
+            .Message(message) => {
+                if !overriding && b.messages.contains(message.id) {
+                    errors.push(failure(.Overriding, message.id))
+                } else {
+                    b.messages.insert(message.id.clone(), move message)
+                }
+            }
+            .Term(term) => {
+                if !overriding && b.terms.contains(term.id) {
+                    errors.push(failure(.Overriding, "-${term.id}"))
+                } else {
+                    b.terms.insert(term.id.clone(), move term)
+                }
+            }
+            .Junk(junk) => {
+                for annotation in junk.annotations {
+                    errors.push(Error { kind: .Parse, name: "", annotation: .Some(annotation.clone()), locale: "" })
+                }
+            }
+            .Comment(_) | .GroupComment(_) | .ResourceComment(_) => {}
+        }
+    }
+    stamp(b.locale, mut errors, 0)
+    errors
+}
+
+priv fn failure(kind: ErrorKind, name: str) -> Error {
+    Error { kind, name: name.clone(), annotation: .None, locale: "" }
+}
+
+/// Marks the errors from `first` on as this locale's.
+priv fn stamp(locale: str, mut errors: Vec<Error>, first: u64) {
+    for i in first..errors.len() {
+        errors[i].locale = locale.clone()
+    }
+}

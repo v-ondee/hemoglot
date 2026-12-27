@@ -1,0 +1,16 @@
+namespace greet
+
+test "french, with english where a message is missing" {
+    provide { std.sys.Host } {
+        let lines = greeting("fr-CA")?.split("\n")
+        assert lines[0] == "Bonjour, Ada !"
+        assert lines[1] == "Vous avez 3 messages non lus."
+        assert lines[3] == "See you soon."
+    }
+}
+
+test "an unknown language is served in english" {
+    provide { std.sys.Host } {
+        assert greeting("xx")?.starts_with("Hello, Ada!")
+    }
+}

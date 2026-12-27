@@ -1,0 +1,262 @@
+// How numbers are shown: digit options first, then the locale's digits,
+// separators and grouping from number_data.blood.
+namespace hemoglot
+
+/// Options above these are lowered to them.
+priv const MAX_DIGITS: u8 = 100
+priv const MAX_SIGNIFICANT: u8 = 21
+priv const DEFAULT_MAX_FRACTION: u8 = 3
+
+/// A locale's way of writing numbers.
+priv struct NumberSymbols {
+    /// The ten digits, `0` first.
+    digits: str
+    decimal: str
+    group: str
+    minus: str
+    nan: str
+    infinity: str
+    /// Digits in the group beside the decimal separator; 0 for no grouping.
+    primary_group: u64
+    /// Digits in each group before that one.
+    secondary_group: u64
+    /// Grouping starts once this many digits stand before the first separator.
+    minimum_grouping: u64
+}
+
+/// A number rounded as it will be shown, in ASCII digits.
+priv struct Digits {
+    negative: bool
+    integer: str
+    fraction: str
+}
+
+/// The symbols of a locale, dropping subtags until CLDR knows it. An unknown
+/// locale gets those of the CLDR root locale.
+priv fn locale_symbols(locale: str) -> NumberSymbols {
+    let tag = normalized_tag(locale)
+    while !tag.is_empty() {
+        if number_format_id(tag) is .Some(id) { return number_symbols(id) }
+        tag = parent_tag(tag)
+    }
+    number_symbols(0)
+}
+
+priv fn format_number(symbols: NumberSymbols, n: Number) -> str {
+    if !is_finite(n.amount) {
+        let value = as_float(n.amount)
+        if value != value { return symbols.nan.clone() }
+        let sign: str = if value < 0.0 { symbols.minus.clone() } else { "" }
+        return "$sign${symbols.infinity}"
+    }
+    let digits = round_digits(decimal_text(n.amount), n.options)
+    let out = ""
+    if digits.negative { out.push(symbols.minus) }
+    let length = digits.integer.len()
+    let primary = symbols.primary_group
+    let grouping = !n.options.no_grouping && primary > 0 && length >= primary + symbols.minimum_grouping
+    for i in 0..length {
+        let left = length - i
+        if grouping && i > 0 && left >= primary && (left - primary) % symbols.secondary_group == 0 {
+            out.push(symbols.group)
+        }
+        push_digit(mut out, symbols.digits, digits.integer.byte(i))
+    }
+    if !digits.fraction.is_empty() {
+        out.push(symbols.decimal)
+        for i in 0..digits.fraction.len() {
+            push_digit(mut out, symbols.digits, digits.fraction.byte(i))
+        }
+    }
+    out
+}
+
+/// Appends the locale's form of an ASCII digit. The ten digits of a numbering
+/// system all encode to the same number of bytes.
+priv fn push_digit(mut out: str, digits: str, ascii: u8) {
+    let width = digits.len() / 10
+    let from = (ascii - '0').to_u64() * width
+    out.push(digits[from..from + width])
+}
+
+priv fn decimal_text(amount: Amount) -> str {
+    match amount {
+        .Int(n) => "$n",
+        .Float(n) => "$n",
+    }
+}
+
+priv fn is_finite(amount: Amount) -> bool {
+    match amount {
+        .Int(_) => true,
+        .Float(n) => n - n == 0.0,
+    }
+}
+
+priv fn as_float(amount: Amount) -> f64 {
+    match amount {
+        .Int(n) => n.to_f64(),
+        .Float(n) => n,
+    }
+}
+
+priv fn equal_amounts(a: Amount, b: Amount) -> bool {
+    if a is .Int(x) && b is .Int(y) { return x == y }
+    as_float(a) == as_float(b)
+}
+
+/// Rounds the shortest decimal form of a number (`-1.5e-7`) half away from zero,
+/// which is what `Intl.NumberFormat` does.
+priv fn round_digits(shown: str, options: NumberOptions) -> Digits {
+    // All digits in one run, with the decimal point after `point` of them.
+    let run: Vec<u8> = []
+    let negative = false
+    let point: i64 = 0
+    let seen_point = false
+    let exponent: i64 = 0
+    let exponent_sign: i64 = 1
+    let in_exponent = false
+    for i in 0..shown.len() {
+        let c = shown.byte(i)
+        if c == 'e' {
+            in_exponent = true
+        } else if c == '-' {
+            if in_exponent { exponent_sign = -1 } else { negative = true }
+        } else if c == '.' {
+            seen_point = true
+        } else if c >= '0' && c <= '9' {
+            if in_exponent {
+                exponent = exponent * 10 + (c - '0').to_i64()
+            } else {
+                run.push(c - '0')
+                if !seen_point { point += 1 }
+            }
+        }
+    }
+    point += exponent * exponent_sign
+
+    // Give the run at least one integer digit and put `point` inside it.
+    while point < 1 {
+        insert_front_zero(mut run)
+        point += 1
+    }
+    let point = point.to_u64()
+    pad(mut run, point)
+
+    let significant = options.minimum_significant_digits is .Some(_) || options.maximum_significant_digits is .Some(_)
+    let shape = if significant { round_significant(mut run, point, options) } else { round_fraction(mut run, point, options) }
+    let point = shape.0
+    let minimum = shape.1
+
+    let integer = ""
+    let fraction = ""
+    let width = std.num.min(options.minimum_integer_digits ?? 1, MAX_DIGITS).to_u64()
+    while integer.len() + point < width { integer.push("0") }
+    for i in 0..point {
+        integer.push_u64(run[i].to_u64())
+    }
+    for i in point..run.len() {
+        fraction.push_u64(run[i].to_u64())
+    }
+    while fraction.len() > minimum && fraction.ends_with("0") {
+        fraction = fraction[..fraction.len() - 1].clone()
+    }
+    while fraction.len() < minimum { fraction.push("0") }
+    Digits { negative, integer, fraction }
+}
+
+/// Cuts the run to the wanted decimals. Returns where the point now is and how
+/// many decimals must be shown.
+priv fn round_fraction(mut run: Vec<u8>, point: u64, options: NumberOptions) -> (u64, u64) {
+    let wanted_minimum = options.minimum_fraction_digits ?? 0
+    let maximum = options.maximum_fraction_digits ?? std.num.max(DEFAULT_MAX_FRACTION, wanted_minimum)
+    let maximum = std.num.min(maximum, MAX_DIGITS)
+    let minimum = std.num.min(wanted_minimum, maximum).to_u64()
+    (round_at(mut run, point, point + maximum.to_u64()), minimum)
+}
+
+/// The same for significant digits, which override the fraction options.
+priv fn round_significant(mut run: Vec<u8>, point: u64, options: NumberOptions) -> (u64, u64) {
+    let maximum = options.maximum_significant_digits ?? MAX_SIGNIFICANT
+    let maximum = std.num.max(std.num.min(maximum, MAX_SIGNIFICANT), 1).to_u64()
+    let minimum = std.num.min(std.num.max(options.minimum_significant_digits ?? 1, 1).to_u64(), maximum)
+    let rounded = round_at(mut run, point, first_nonzero(run, point) + maximum)
+    // Digits cut from the integer part leave their places behind.
+    pad(mut run, rounded)
+    // Decimals needed to show `minimum` digits from the first significant one.
+    let end = first_nonzero(run, rounded) + minimum
+    (rounded, if end > rounded { end - rounded } else { 0 })
+}
+
+/// Where the significant digits begin. Zero counts as one digit.
+priv fn first_nonzero(run: Vec<u8>, point: u64) -> u64 {
+    for i in 0..run.len() {
+        if run[i] != 0 { return i }
+    }
+    point - 1
+}
+
+/// Keeps the first `keep` digits, rounding on the next. Returns the new place of
+/// the point, which a carry out of the first digit moves.
+priv fn round_at(mut run: Vec<u8>, point: u64, keep: u64) -> u64 {
+    if run.len() <= keep { return point }
+    let up = run[keep] >= 5
+    run.truncate(keep)
+    if !up { return point }
+    let before = run.len()
+    increment(mut run)
+    point + (run.len() - before)
+}
+
+priv fn pad(mut run: Vec<u8>, length: u64) {
+    if run.len() < length {
+        run.reserve(length - run.len())
+        while run.len() < length { run.push(0) }
+    }
+}
+
+priv fn insert_front_zero(mut run: Vec<u8>) {
+    run.push(0)
+    for back in 1..run.len() {
+        let i = run.len() - back
+        run[i] = run[i - 1]
+    }
+    run[0] = 0
+}
+
+/// Adds one to a run of decimal digits.
+priv fn increment(mut run: Vec<u8>) {
+    let i = run.len()
+    while i > 0 {
+        i -= 1
+        if run[i] < 9 {
+            run[i] += 1
+            return
+        }
+        run[i] = 0
+    }
+    insert_front_zero(mut run)
+    run[0] = 1
+}
+
+/// Writes the ASCII digits in `text` with the locale's own digits.
+pub fn localize_digits(locale: str, text: str) -> str {
+    let symbols = locale_symbols(locale)
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' {
+            out.push(text[from..i])
+            push_digit(mut out, symbols.digits, c)
+            from = i + 1
+        }
+    }
+    out.push(text[from..])
+    out
+}
+
+/// The locale's decimal separator.
+pub fn decimal_separator(locale: str) -> str {
+    locale_symbols(locale).decimal.clone()
+}

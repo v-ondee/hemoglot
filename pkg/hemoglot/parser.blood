@@ -1,0 +1,742 @@
+// A recursive descent reading of docs/spec/upstream/fluent.ebnf. Alternatives are tried
+// in grammar order; a rule that fails returns `.None` and its caller rewinds.
+// Nothing already parsed is parsed again when a later token is missing, so nested
+// input stays linear.
+namespace hemoglot
+
+/// How deeply placeables and call arguments may nest before input becomes junk.
+pub const MAX_NESTING: u64 = 100
+
+priv struct Parser {
+    src: str
+    pos: u64
+    depth: u64
+    error: Option<Annotation>
+    error_is_semantic: bool
+}
+
+/// Pattern content before common indentation is removed.
+priv enum Piece {
+    Text(str),
+    Indent(u64),
+    Placeable(Expression),
+}
+
+priv enum Argument {
+    Positional(Expression),
+    Named(NamedArgument),
+}
+
+/// Parses an FTL source. It never fails: unreadable input becomes `Entry.Junk`.
+pub fn parse(source: str) -> Resource {
+    let p = Parser { src: source.clone(), pos: 0, depth: 0, error: .None, error_is_semantic: false }
+    let body: Vec<Entry> = []
+    let comments: Option<(u64, str)> = .None
+    while p.pos < p.src.len() {
+        let start = p.pos
+        forget_errors_before(mut p, start)
+        if entry(mut p) is .Some(found) {
+            add_entry(mut body, mut comments, move found)
+            continue
+        }
+        p.pos = start
+        flush_comments(mut body, mut comments)
+        if blank_block(mut p) is .None {
+            body.push(.Junk(junk(mut p)))
+        }
+    }
+    flush_comments(mut body, mut comments)
+    Resource { body }
+}
+
+/// Joins adjacent comments of one level and attaches `#` comments to what follows.
+priv fn add_entry(mut body: Vec<Entry>, mut comments: Option<(u64, str)>, move found: Entry) {
+    match move found {
+        .Comment(text) => add_comment(mut body, mut comments, 1, move text),
+        .GroupComment(text) => add_comment(mut body, mut comments, 2, move text),
+        .ResourceComment(text) => add_comment(mut body, mut comments, 3, move text),
+        .Message(message) => {
+            message.comment = attached_comment(mut body, mut comments)
+            body.push(.Message(move message))
+        }
+        .Term(term) => {
+            term.comment = attached_comment(mut body, mut comments)
+            body.push(.Term(move term))
+        }
+        .Junk(broken) => body.push(.Junk(move broken)),
+    }
+}
+
+priv fn add_comment(mut body: Vec<Entry>, mut comments: Option<(u64, str)>, level: u64, move text: str) {
+    if std.mem.take(mut comments) is .Some(open) {
+        if open.0 == level {
+            // Appending in place keeps a long run of comment lines linear.
+            let joined = std.mem.take(mut open.1)
+            joined.push("\n")
+            joined.push(text)
+            comments = .Some((level, move joined))
+            return
+        }
+        body.push(comment_entry(open.0, open.1.clone()))
+    }
+    comments = .Some((level, move text))
+}
+
+priv fn attached_comment(mut body: Vec<Entry>, mut comments: Option<(u64, str)>) -> Option<str> {
+    if std.mem.take(mut comments) is .Some(open) {
+        if open.0 == 1 { return .Some(open.1.clone()) }
+        body.push(comment_entry(open.0, open.1.clone()))
+    }
+    .None
+}
+
+priv fn flush_comments(mut body: Vec<Entry>, mut comments: Option<(u64, str)>) {
+    if std.mem.take(mut comments) is .Some(open) {
+        body.push(comment_entry(open.0, open.1.clone()))
+    }
+}
+
+priv fn comment_entry(level: u64, move text: str) -> Entry {
+    if level == 1 { return .Comment(move text) }
+    if level == 2 { return .GroupComment(move text) }
+    .ResourceComment(move text)
+}
+
+// Errors. The one reported is the furthest into the input; a validation error
+// outranks the "expected token" errors that follow from it.
+
+priv fn report(mut p: Parser, code: str, arg: str, semantic: bool) {
+    if p.error is .Some(old) {
+        if p.error_is_semantic && !semantic { return }
+        if p.error_is_semantic == semantic && old.offset > p.pos { return }
+    }
+    let arguments: Vec<str> = []
+    if !arg.is_empty() { arguments.push(arg.clone()) }
+    p.error = .Some(Annotation {
+        code: code.clone(),
+        arguments,
+        message: error_message(code, arg),
+        offset: p.pos,
+    })
+    p.error_is_semantic = semantic
+}
+
+priv fn expected(mut p: Parser, token: str) {
+    report(mut p, "E0003", token, false)
+}
+
+priv fn invalid(mut p: Parser, code: str) {
+    report(mut p, code, "", true)
+}
+
+priv fn forget_errors_before(mut p: Parser, start: u64) {
+    if p.error is .Some(old) && old.offset < start {
+        p.error = .None
+        p.error_is_semantic = false
+    }
+}
+
+// Characters and blanks.
+
+priv fn byte_at(p: Parser, i: u64) -> u8 {
+    if i < p.src.len() { p.src.byte(i) } else { 0 }
+}
+
+priv fn at(p: Parser, c: u8) -> bool {
+    p.pos < p.src.len() && p.src.byte(p.pos) == c
+}
+
+priv fn eat(mut p: Parser, c: u8) -> bool {
+    if !at(p, c) { return false }
+    p.pos += 1
+    true
+}
+
+priv fn is_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_hex(c: u8) -> bool {
+    is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// True at `\n`, `\r\n` or the end of input. A lone `\r` is ordinary text.
+priv fn at_line_end(p: Parser) -> bool {
+    p.pos >= p.src.len() || at(p, '\n') || (at(p, '\r') && byte_at(p, p.pos + 1) == '\n')
+}
+
+priv fn line_end(mut p: Parser) -> bool {
+    if !at_line_end(p) { return false }
+    if at(p, '\r') { p.pos += 1 }
+    if p.pos < p.src.len() { p.pos += 1 }
+    true
+}
+
+priv fn blank_inline(mut p: Parser) -> u64 {
+    let start = p.pos
+    while at(p, ' ') { p.pos += 1 }
+    p.pos - start
+}
+
+priv fn blank(mut p: Parser) {
+    while p.pos < p.src.len() {
+        if blank_inline(mut p) == 0 && !line_end(mut p) { return }
+    }
+}
+
+/// Whole blank lines; returns how many line breaks they hold.
+priv fn blank_block(mut p: Parser) -> Option<u64> {
+    let lines: u64 = 0
+    let found = false
+    loop {
+        let start = p.pos
+        blank_inline(mut p)
+        if p.pos >= p.src.len() {
+            found = true
+            break
+        }
+        if !line_end(mut p) {
+            p.pos = start
+            break
+        }
+        lines += 1
+        found = true
+    }
+    if found { .Some(lines) } else { .None }
+}
+
+priv fn identifier(mut p: Parser) -> Option<str> {
+    let start = p.pos
+    if !is_alpha(byte_at(p, p.pos)) {
+        return .None
+    }
+    while p.pos < p.src.len() {
+        let c = p.src.byte(p.pos)
+        if !is_alpha(c) && !is_digit(c) && c != '_' && c != '-' { break }
+        p.pos += 1
+    }
+    .Some(p.src[start..p.pos].clone())
+}
+
+priv fn required_identifier(mut p: Parser) -> Option<str> {
+    let found = identifier(mut p)
+    if found is .None { report(mut p, "E0004", "a-zA-Z", false) }
+    found
+}
+
+// Entries.
+
+priv fn entry(mut p: Parser) -> Option<Entry> {
+    if at(p, '#') { return comment_line(mut p) }
+    let found: Entry = if at(p, '-') {
+        .Term(term(mut p)?)
+    } else {
+        .Message(message(mut p)?)
+    }
+    if !line_end(mut p) {
+        if at(p, '}') { invalid(mut p, "E0027") } else { expected(mut p, "\n") }
+        return .None
+    }
+    .Some(move found)
+}
+
+priv fn comment_line(mut p: Parser) -> Option<Entry> {
+    let level: u64 = 0
+    while level < 3 && eat(mut p, '#') { level += 1 }
+    let text = ""
+    if eat(mut p, ' ') {
+        let start = p.pos
+        while !at_line_end(p) { p.pos += 1 }
+        text = p.src[start..p.pos].clone()
+    }
+    if !line_end(mut p) {
+        expected(mut p, " ")
+        return .None
+    }
+    .Some(comment_entry(level, move text))
+}
+
+priv fn message(mut p: Parser) -> Option<Message> {
+    // A line that does not start like a message is just "not an entry".
+    let id = identifier(mut p)?
+    blank_inline(mut p)
+    if !eat(mut p, '=') {
+        expected(mut p, "=")
+        return .None
+    }
+    blank_inline(mut p)
+    let start = p.pos
+    let value = pattern(mut p)
+    if value is .None { p.pos = start }
+    let list = attributes(mut p)
+    if value is .None && list.is_empty() {
+        report(mut p, "E0005", id, false)
+        return .None
+    }
+    .Some(Message { id, value, attributes: list, comment: .None })
+}
+
+priv fn term(mut p: Parser) -> Option<Term> {
+    p.pos += 1
+    let id = required_identifier(mut p)?
+    blank_inline(mut p)
+    if !eat(mut p, '=') {
+        expected(mut p, "=")
+        return .None
+    }
+    blank_inline(mut p)
+    let .Some(value) = pattern(mut p) else {
+        report(mut p, "E0006", id, false)
+        return .None
+    }
+    let list = attributes(mut p)
+    .Some(Term { id, value, attributes: list, comment: .None })
+}
+
+priv fn attributes(mut p: Parser) -> Vec<Attribute> {
+    let list: Vec<Attribute> = []
+    loop {
+        let start = p.pos
+        let .Some(found) = attribute(mut p) else {
+            p.pos = start
+            break
+        }
+        list.push(move found)
+    }
+    list
+}
+
+priv fn attribute(mut p: Parser) -> Option<Attribute> {
+    if !line_end(mut p) { return .None }
+    blank(mut p)
+    if !eat(mut p, '.') { return .None }
+    let id = required_identifier(mut p)?
+    blank_inline(mut p)
+    if !eat(mut p, '=') {
+        expected(mut p, "=")
+        return .None
+    }
+    blank_inline(mut p)
+    let .Some(value) = pattern(mut p) else {
+        report(mut p, "E0012", "", false)
+        return .None
+    }
+    .Some(Attribute { id, value })
+}
+
+/// Consumes the broken line and every following line that cannot start an entry.
+priv fn junk(mut p: Parser) -> Junk {
+    let start = p.pos
+    loop {
+        while p.pos < p.src.len() && !at(p, '\n') { p.pos += 1 }
+        if p.pos < p.src.len() { p.pos += 1 }
+        let c = byte_at(p, p.pos)
+        if p.pos >= p.src.len() || is_alpha(c) || c == '-' || c == '#' { break }
+    }
+    let annotations: Vec<Annotation> = []
+    if std.mem.take(mut p.error) is .Some(found) {
+        annotations.push(found.clone())
+    } else {
+        annotations.push(Annotation {
+            code: "E0002",
+            arguments: [],
+            message: error_message("E0002", ""),
+            offset: start,
+        })
+    }
+    p.error_is_semantic = false
+    Junk { content: p.src[start..p.pos].clone(), annotations }
+}
+
+// Patterns.
+
+/// Advances over text up to a brace or a line end.
+priv fn text_run(mut p: Parser) {
+    while !at_line_end(p) && !at(p, '{') && !at(p, '}') { p.pos += 1 }
+}
+
+priv fn pattern(mut p: Parser) -> Option<Pattern> {
+    let pieces: Vec<Piece> = []
+    loop {
+        let start = p.pos
+        text_run(mut p)
+        if p.pos > start {
+            pieces.push(.Text(p.src[start..p.pos].clone()))
+            continue
+        }
+        if at(p, '{') {
+            let .Some(inner) = placeable(mut p) else {
+                p.pos = start
+                break
+            }
+            pieces.push(.Placeable(move inner))
+            continue
+        }
+        if !block_element(mut p, mut pieces) {
+            p.pos = start
+            break
+        }
+    }
+    if pieces.is_empty() { return .None }
+    .Some(dedent(move pieces))
+}
+
+/// A continuation line: indented text, or a placeable with any indent.
+priv fn block_element(mut p: Parser, mut pieces: Vec<Piece>) -> bool {
+    let .Some(lines) = blank_block(mut p) else { return false }
+    let indent = blank_inline(mut p)
+    let breaks = std.text.repeat("\n", lines)
+    if at(p, '{') {
+        let .Some(inner) = placeable(mut p) else { return false }
+        pieces.push(.Text(move breaks))
+        pieces.push(.Indent(indent))
+        pieces.push(.Placeable(move inner))
+        return true
+    }
+    let c = byte_at(p, p.pos)
+    if indent == 0 || at_line_end(p) || c == '}' || c == '.' || c == '*' || c == '[' { return false }
+    let start = p.pos
+    text_run(mut p)
+    pieces.push(.Text(move breaks))
+    pieces.push(.Indent(indent))
+    pieces.push(.Text(p.src[start..p.pos].clone()))
+    true
+}
+
+/// Removes the common indent, joins text and trims the ends.
+priv fn dedent(move pieces: Vec<Piece>) -> Pattern {
+    let common = std.u64.MAX
+    for piece in pieces {
+        if piece is .Indent(width) && width < common { common = width }
+    }
+    let elements: Vec<Element> = []
+    let text = ""
+    for piece in move pieces {
+        match move piece {
+            .Text(part) => text.push(part),
+            .Indent(width) => text.push(std.text.repeat(" ", width - common)),
+            .Placeable(inner) => {
+                add_text(mut elements, std.mem.take(mut text))
+                elements.push(.Placeable(move inner))
+            }
+        }
+    }
+    add_text(mut elements, move text)
+    trim_end(mut elements)
+    Pattern { elements }
+}
+
+/// Appends a text element, dropping line breaks that would open the pattern.
+priv fn add_text(mut elements: Vec<Element>, move text: str) {
+    let from: u64 = 0
+    if elements.is_empty() {
+        while from < text.len() && text.byte(from) == '\n' { from += 1 }
+    }
+    if from < text.len() { elements.push(.Text(text[from..].clone())) }
+}
+
+priv fn trim_end(mut elements: Vec<Element>) {
+    let .Ok(last) = try elements.pop() else { return }
+    match move last {
+        .Text(text) => {
+            let to = text.len()
+            while to > 0 && text.byte(to - 1) == ' ' { to -= 1 }
+            if to > 0 { elements.push(.Text(text[..to].clone())) }
+        }
+        .Placeable(inner) => elements.push(.Placeable(move inner)),
+    }
+}
+
+// Expressions.
+
+priv fn too_deep(mut p: Parser) -> bool {
+    if p.depth < MAX_NESTING { return false }
+    invalid(mut p, "E0001")
+    true
+}
+
+/// `{ ... }`; returns what is between the braces.
+priv fn placeable(mut p: Parser) -> Option<Expression> {
+    if too_deep(mut p) { return .None }
+    p.depth += 1
+    let inner = placeable_body(mut p)
+    p.depth -= 1
+    inner
+}
+
+priv fn placeable_body(mut p: Parser) -> Option<Expression> {
+    p.pos += 1
+    blank(mut p)
+    let inner = inline_expression(mut p)?
+    blank(mut p)
+    if at(p, '-') && byte_at(p, p.pos + 1) == '>' {
+        if !check_selector(mut p, inner) { return .None }
+        p.pos += 2
+        blank_inline(mut p)
+        let variants = variant_list(mut p)?
+        inner = .Select { selector: Box.new(move inner), variants }
+    } else if inner is .TermReference { attribute: .Some(_), .. } {
+        invalid(mut p, "E0019")
+        return .None
+    }
+    blank(mut p)
+    if !eat(mut p, '}') {
+        expected(mut p, "}")
+        return .None
+    }
+    .Some(move inner)
+}
+
+priv fn check_selector(mut p: Parser, selector: Expression) -> bool {
+    match selector {
+        .StringLiteral(_) | .NumberLiteral(_) | .VariableReference(_) => return true,
+        .FunctionReference { .. } => return true,
+        .TermReference { attribute, .. } => {
+            if attribute is .Some(_) { return true }
+            invalid(mut p, "E0017")
+        }
+        .MessageReference { attribute, .. } => {
+            if attribute is .Some(_) { invalid(mut p, "E0018") } else { invalid(mut p, "E0016") }
+        }
+        .Select { .. } | .Placeable(_) => invalid(mut p, "E0029"),
+    }
+    false
+}
+
+priv fn variant_list(mut p: Parser) -> Option<Vec<Variant>> {
+    let variants: Vec<Variant> = []
+    let has_default = false
+    loop {
+        let start = p.pos
+        let .Some(found) = variant(mut p) else {
+            p.pos = start
+            break
+        }
+        if found.is_default && has_default {
+            p.pos = start
+            invalid(mut p, "E0015")
+            break
+        }
+        has_default = has_default || found.is_default
+        variants.push(move found)
+    }
+    if !has_default {
+        report(mut p, if variants.is_empty() { "E0011" } else { "E0010" }, "", false)
+        return .None
+    }
+    if !line_end(mut p) {
+        expected(mut p, "\n")
+        return .None
+    }
+    .Some(move variants)
+}
+
+priv fn variant(mut p: Parser) -> Option<Variant> {
+    if !line_end(mut p) { return .None }
+    blank(mut p)
+    let is_default = eat(mut p, '*')
+    if !eat(mut p, '[') { return .None }
+    blank(mut p)
+    let key: VariantKey = if number(mut p) is .Some(digits) {
+        .Number(digits.clone())
+    } else {
+        let .Some(name) = identifier(mut p) else {
+            report(mut p, "E0013", "", false)
+            return .None
+        }
+        .Identifier(move name)
+    }
+    blank(mut p)
+    if !eat(mut p, ']') {
+        expected(mut p, "]")
+        return .None
+    }
+    blank_inline(mut p)
+    let .Some(value) = pattern(mut p) else {
+        report(mut p, "E0012", "", false)
+        return .None
+    }
+    .Some(Variant { key, value, is_default })
+}
+
+priv fn inline_expression(mut p: Parser) -> Option<Expression> {
+    if at(p, '"') { return .Some(.StringLiteral(string_literal(mut p)?)) }
+    if number(mut p) is .Some(digits) { return .Some(.NumberLiteral(digits.clone())) }
+    if identifier(mut p) is .Some(name) { return reference(mut p, name.clone()) }
+    if eat(mut p, '-') {
+        let id = required_identifier(mut p)?
+        let attribute = attribute_accessor(mut p)
+        let start = p.pos
+        let arguments = call_arguments(mut p)
+        if arguments is .None { p.pos = start }
+        return .Some(.TermReference { id, attribute, arguments })
+    }
+    if eat(mut p, '$') {
+        return .Some(.VariableReference(required_identifier(mut p)?))
+    }
+    if at(p, '{') { return .Some(.Placeable(Box.new(placeable(mut p)?))) }
+    report(mut p, "E0028", "", false)
+    .None
+}
+
+/// What follows an identifier: a function call or a message reference.
+priv fn reference(mut p: Parser, move id: str) -> Option<Expression> {
+    let start = p.pos
+    if call_arguments(mut p) is .Some(arguments) {
+        if is_function_name(id) {
+            return .Some(.FunctionReference { id, arguments: arguments.clone() })
+        }
+        invalid(mut p, "E0008")
+    }
+    p.pos = start
+    let attribute = attribute_accessor(mut p)
+    .Some(.MessageReference { id, attribute })
+}
+
+priv fn is_function_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'a' && c <= 'z' { return false }
+    }
+    true
+}
+
+priv fn attribute_accessor(mut p: Parser) -> Option<str> {
+    let start = p.pos
+    if eat(mut p, '.') && identifier(mut p) is .Some(name) { return .Some(name.clone()) }
+    p.pos = start
+    .None
+}
+
+priv fn number(mut p: Parser) -> Option<str> {
+    let start = p.pos
+    let first = if at(p, '-') { p.pos + 1 } else { p.pos }
+    if !is_digit(byte_at(p, first)) { return .None }
+    p.pos = first
+    while is_digit(byte_at(p, p.pos)) { p.pos += 1 }
+    if at(p, '.') && is_digit(byte_at(p, p.pos + 1)) {
+        p.pos += 1
+        while is_digit(byte_at(p, p.pos)) { p.pos += 1 }
+    }
+    .Some(p.src[start..p.pos].clone())
+}
+
+/// The text between the quotes, escapes left as written.
+priv fn string_literal(mut p: Parser) -> Option<str> {
+    p.pos += 1
+    let start = p.pos
+    loop {
+        if at_line_end(p) {
+            invalid(mut p, "E0020")
+            return .None
+        }
+        if at(p, '"') { break }
+        if at(p, '\\') {
+            if !escape(mut p) { return .None }
+        } else {
+            p.pos += 1
+        }
+    }
+    let text: str = p.src[start..p.pos].clone()
+    p.pos += 1
+    .Some(move text)
+}
+
+priv fn escape(mut p: Parser) -> bool {
+    let c = byte_at(p, p.pos + 1)
+    if c == '\\' || c == '"' {
+        p.pos += 2
+        return true
+    }
+    if c != 'u' && c != 'U' {
+        let end = p.src.floor_char_boundary(p.pos + 2)
+        let end = if end > p.pos + 1 { end } else { p.pos + 1 }
+        report(mut p, "E0025", p.src[p.pos + 1..end].clone(), true)
+        return false
+    }
+    let digits: u64 = if c == 'u' { 4 } else { 6 }
+    for i in 0..digits {
+        if !is_hex(byte_at(p, p.pos + 2 + i)) {
+            report(mut p, "E0026", if c == 'u' { "u" } else { "U" }, true)
+            return false
+        }
+    }
+    p.pos += 2 + digits
+    true
+}
+
+priv fn call_arguments(mut p: Parser) -> Option<CallArguments> {
+    blank(mut p)
+    if !eat(mut p, '(') { return .None }
+    if too_deep(mut p) { return .None }
+    p.depth += 1
+    let arguments = argument_list(mut p)
+    p.depth -= 1
+    arguments
+}
+
+priv fn argument_list(mut p: Parser) -> Option<CallArguments> {
+    let positional: Vec<Expression> = []
+    let named: Vec<NamedArgument> = []
+    blank(mut p)
+    loop {
+        if at(p, ')') { break }
+        let start = p.pos
+        let .Some(found) = argument(mut p) else {
+            p.pos = start
+            break
+        }
+        match move found {
+            .Positional(value) => {
+                if !named.is_empty() {
+                    invalid(mut p, "E0021")
+                    return .None
+                }
+                positional.push(move value)
+            }
+            .Named(pair) => {
+                for other in named {
+                    if other.name == pair.name {
+                        invalid(mut p, "E0022")
+                        return .None
+                    }
+                }
+                named.push(move pair)
+            }
+        }
+        blank(mut p)
+        if !eat(mut p, ',') { break }
+        blank(mut p)
+    }
+    blank(mut p)
+    if !eat(mut p, ')') {
+        expected(mut p, ")")
+        return .None
+    }
+    .Some(CallArguments { positional, named })
+}
+
+priv fn argument(mut p: Parser) -> Option<Argument> {
+    let start = p.pos
+    if identifier(mut p) is .Some(name) {
+        blank(mut p)
+        if eat(mut p, ':') {
+            blank(mut p)
+            let value = literal(mut p)?
+            return .Some(.Named(NamedArgument { name: name.clone(), value }))
+        }
+    }
+    p.pos = start
+    .Some(.Positional(inline_expression(mut p)?))
+}
+
+priv fn literal(mut p: Parser) -> Option<Literal> {
+    if at(p, '"') { return .Some(.Str(string_literal(mut p)?)) }
+    if number(mut p) is .Some(digits) { return .Some(.Number(digits.clone())) }
+    report(mut p, "E0014", "", false)
+    .None
+}

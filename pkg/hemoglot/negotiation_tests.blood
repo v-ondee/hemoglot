@@ -1,0 +1,146 @@
+// Ported from fluent.js (fluent-langneg/test), commit 9a925d2. Cases passing
+// something other than a list of strings are left out: the types refuse them.
+namespace hemoglot
+
+test "upstream filtering: exact match" {
+    assert negotiate(["en"], ["en"], .Filtering, .None) == ["en"]
+    assert negotiate(["en-US"], ["en-US"], .Filtering, .None) == ["en-US"]
+    assert negotiate(["en-Latn-US"], ["en-Latn-US"], .Filtering, .None) == ["en-Latn-US"]
+    assert negotiate(["en-Latn-US-macos"], ["en-Latn-US-macos"], .Filtering, .None) == ["en-Latn-US-macos"]
+    assert negotiate(["rm-surmiran"], ["rm-surmiran"], .Filtering, .None) == ["rm-surmiran"]
+    assert negotiate(["de-1996"], ["de-1996"], .Filtering, .None) == ["de-1996"]
+    assert negotiate(["fr-FR"], ["de", "it", "fr-FR"], .Filtering, .None) == ["fr-FR"]
+    assert negotiate(["fr", "pl", "de-DE"], ["pl", "en-US", "de-DE"], .Filtering, .None) == ["pl", "de-DE"]
+}
+
+test "upstream filtering: available as range" {
+    assert negotiate(["en-US"], ["en"], .Filtering, .None) == ["en"]
+    assert negotiate(["en-Latn-US"], ["en-US"], .Filtering, .None) == ["en-US"]
+    assert negotiate(["en-US-macos"], ["en-US"], .Filtering, .None) == ["en-US"]
+    assert negotiate(["fr-CA", "de-DE"], ["fr", "it", "de"], .Filtering, .None) == ["fr", "de"]
+    assert negotiate(["ja-JP-macos"], ["ja"], .Filtering, .None) == ["ja"]
+    assert negotiate(["en-Latn-GB", "en-Latn-IN"], ["en-IN", "en-GB"], .Filtering, .None) == ["en-GB", "en-IN"]
+}
+
+test "upstream filtering: should match on likely subtag" {
+    assert negotiate(["en"], ["en-GB", "de", "en-US"], .Filtering, .None) == ["en-US", "en-GB"]
+    assert negotiate(["en"], ["en-Latn-GB", "de", "en-Latn-US"], .Filtering, .None) == ["en-Latn-US", "en-Latn-GB"]
+    assert negotiate(["fr"], ["fr-CA", "fr-FR"], .Filtering, .None) == ["fr-FR", "fr-CA"]
+    assert negotiate(["az-IR"], ["az-Latn", "az-Arab"], .Filtering, .None) == ["az-Arab"]
+    assert negotiate(["sr-RU"], ["sr-Cyrl", "sr-Latn"], .Filtering, .None) == ["sr-Cyrl"]
+    assert negotiate(["sr"], ["sr-Latn", "sr-Cyrl"], .Filtering, .None) == ["sr-Cyrl"]
+    assert negotiate(["zh-GB"], ["zh-Hans", "zh-Hant"], .Filtering, .None) == ["zh-Hant"]
+    assert negotiate(["sr", "ru"], ["sr-Latn", "ru"], .Filtering, .None) == ["ru"]
+    assert negotiate(["sr-RO"], ["sr-Cyrl", "sr-Latn"], .Filtering, .None) == ["sr-Latn"]
+}
+
+test "upstream filtering: should match cross-region" {
+    assert negotiate(["en"], ["en-US"], .Filtering, .None) == ["en-US"]
+    assert negotiate(["en-US"], ["en-GB"], .Filtering, .None) == ["en-GB"]
+    assert negotiate(["en-Latn-US"], ["en-Latn-GB"], .Filtering, .None) == ["en-Latn-GB"]
+}
+
+test "upstream filtering: should match cross-variant" {
+    assert negotiate(["en-US-macos"], ["en-US-windows"], .Filtering, .None) == ["en-US-windows"]
+}
+
+test "upstream filtering: should prioritize properly" {
+    assert negotiate(["en-US"], ["en-US-macos", "en", "en-US"], .Filtering, .None) == ["en-US", "en", "en-US-macos"]
+    assert negotiate(["en-Latn-US"], ["en-GB", "en-US"], .Filtering, .None) == ["en-US", "en-GB"]
+    assert negotiate(["en"], ["en-Cyrl-US", "en-Latn-US"], .Filtering, .None) == ["en-Latn-US"]
+    assert negotiate(["en-US-macos"], ["en-US-windows", "en-GB-macos"], .Filtering, .None) == ["en-US-windows", "en-GB-macos"]
+    assert negotiate(["en-US-macos"], ["en-GB-windows"], .Filtering, .None) == ["en-GB-windows"]
+}
+
+test "upstream filtering: should prioritize properly (extra tests)" {
+    assert negotiate(["en-US"], ["en-GB", "en"], .Filtering, .None) == ["en", "en-GB"]
+    assert negotiate(["zh-HK"], ["zh-CN", "zh-TW"], .Filtering, .None) == ["zh-TW", "zh-CN"]
+}
+
+test "upstream filtering: should handle default locale properly" {
+    assert negotiate(["fr"], ["de", "it"], .Filtering, .None) == []
+    assert negotiate(["fr"], ["de", "it"], .Filtering, .Some("en-US")) == ["en-US"]
+    assert negotiate(["fr"], ["de", "en-US"], .Filtering, .Some("en-US")) == ["en-US"]
+    assert negotiate(["fr", "de-DE"], ["de-DE", "fr-CA"], .Filtering, .Some("en-US")) == ["fr-CA", "de-DE", "en-US"]
+}
+
+test "upstream filtering: should handle all matches on the 1st higher than any on the 2nd" {
+    assert negotiate(["fr-CA-macos", "de-DE"], ["de-DE", "fr-FR-windows"], .Filtering, .None) == ["fr-FR-windows", "de-DE"]
+}
+
+test "upstream filtering: should handle cases and underscores" {
+    assert negotiate(["fr_FR"], ["fr-FR"], .Filtering, .None) == ["fr-FR"]
+    assert negotiate(["fr_fr"], ["fr-fr"], .Filtering, .None) == ["fr-fr"]
+    assert negotiate(["fr_Fr"], ["fr-fR"], .Filtering, .None) == ["fr-fR"]
+    assert negotiate(["fr_lAtN_fr"], ["fr-Latn-FR"], .Filtering, .None) == ["fr-Latn-FR"]
+    assert negotiate(["fr_FR"], ["fr_FR"], .Filtering, .None) == ["fr_FR"]
+    assert negotiate(["fr-FR"], ["fr_FR"], .Filtering, .None) == ["fr_FR"]
+    assert negotiate(["fr_Cyrl_FR_macos"], ["fr_Cyrl_fr-macos"], .Filtering, .None) == ["fr_Cyrl_fr-macos"]
+}
+
+test "upstream filtering: should not crash on invalid input" {
+    assert negotiate(["2"], ["ąóżł"], .Filtering, .None) == []
+}
+
+test "upstream matching: should match only one per requested" {
+    assert negotiate(["fr", "en"], ["en-US", "fr-FR", "en", "fr"], .Matching, .None) == ["fr", "en"]
+    assert negotiate(["es-419"], ["es", "en"], .Matching, .None) == ["es"]
+}
+
+test "upstream lookup: should match only one" {
+    assert negotiate(["fr-FR", "en"], ["en-US", "fr-FR", "en", "fr"], .Lookup, .Some("en-US")) == ["fr-FR"]
+}
+
+test "upstream: Accept-Language headers" {
+    assert accepted_languages("en-US, fr, pl") == ["en-US", "fr", "pl"]
+    assert accepted_languages("sr-Latn") == ["sr-Latn"]
+    assert accepted_languages("fr-CH, fr;q=0.9, en;q=0.8, de;q=0.7, *;q=0.5") == ["fr-CH", "fr", "en", "de", "*"]
+    assert accepted_languages("en;q=0.8, fr;q=0.9, de;q=0.7, *;q=0.5, fr-CH") == ["fr-CH", "fr", "en", "de", "*"]
+    assert accepted_languages("en;q=0.1, fr;q=0.1, de;q=0.1, *;q=0.1") == ["en", "fr", "de", "*"]
+    assert accepted_languages("en;q=no, fr;z=0.9, de;q=0.7;q=9, *;q=0.5, fr-CH;q=a=0.1") == ["fr", "de", "*", "en", "fr-CH"]
+    assert accepted_languages("en;q=0.8,,, fr;q=0.9,, de;q=0.7, *;q=0.5, fr-CH") == ["fr-CH", "fr", "en", "de", "*"]
+}
+
+test "upstream: locale parsing" {
+    assert parsed("en") == ["en", "", "", ""]
+    assert parsed("lij") == ["lij", "", "", ""]
+    assert parsed("en-Latn") == ["en", "Latn", "", ""]
+    assert parsed("lij-Arab") == ["lij", "Arab", "", ""]
+    assert parsed("en-Latn-US") == ["en", "Latn", "US", ""]
+    assert parsed("lij-Arab-FA") == ["lij", "Arab", "FA", ""]
+    assert parsed("en-Latn-US-macos") == ["en", "Latn", "US", "macos"]
+    assert parsed("lij-Arab-FA-linux") == ["lij", "Arab", "FA", "linux"]
+    assert parsed("en-US") == ["en", "", "US", ""]
+    assert parsed("lij-FA-linux") == ["lij", "", "FA", "linux"]
+    assert parsed("en-US") == ["en", "", "US", ""]
+    assert parsed("lij-FA-linux") == ["lij", "", "FA", "linux"]
+    // Not upstream's order: variants are sorted, as their canonical form is.
+    assert parsed("en-US-macos-linux-u-hc-h12") == ["en", "", "US", "linux-macos"]
+    assert parsed("*") == ["und", "", "", ""]
+    assert parsed("*-Latn") == ["und", "Latn", "", ""]
+    assert parsed("*-US") == ["und", "", "US", ""]
+    assert parsed("en-*") == ["en", "", "", ""]
+    assert parsed("en-*-US") == ["en", "", "US", ""]
+    assert parsed("en-Latn-*") == ["en", "Latn", "", ""]
+    assert parsed("en-Latn-US-*") == ["en", "Latn", "US", ""]
+}
+
+priv fn parsed(locale: str) -> Vec<str> {
+    let .Some(tag) = parse_tag(locale) else { return [] }
+    [tag.language.clone(), tag.script.clone(), tag.territory.clone(), tag.variants.clone()]
+}
+
+test "old language codes are replaced" {
+    assert negotiate(["iw"], ["en", "he"], .Lookup, .None) == ["he"]
+    assert negotiate(["sh"], ["sr-Cyrl", "sr-Latn"], .Lookup, .None) == ["sr-Latn"]
+    assert negotiate(["cmn-TW"], ["zh-Hans", "zh-Hant"], .Lookup, .None) == ["zh-Hant"]
+}
+
+test "a lookup with a default answers with exactly one locale" {
+    assert negotiate(["xx"], ["en"], .Lookup, .Some("en")) == ["en"]
+    assert negotiate([], ["en"], .Lookup, .None) == []
+}
+
+test "a likely language follows the script before the region" {
+    assert negotiate(["und-Hant-419"], ["es", "zh-Hant"], .Lookup, .None) == ["zh-Hant"]
+}

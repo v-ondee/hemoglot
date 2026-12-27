@@ -1,0 +1,143 @@
+// Filling a pattern with one date.
+namespace hemoglot_dates
+
+priv fn render(data: Locale, value: hemoglot.DateTime, names: ZoneNames, pattern: str) -> str {
+    let out = ""
+    // Set after a zone that had nothing to show, to drop the space beside it.
+    let skipped = false
+    for token in tokens(pattern) {
+        if token.letter == 0 {
+            let text = token.text.clone()
+            if skipped && out.is_empty() { text = text.trim() }
+            out.push(text)
+            skipped = false
+            continue
+        }
+        if field_of(token.letter) == ZONE {
+            if value.zone is .Some(zone) {
+                out.push(zone_text(data, zone, names, token.letter, token.length))
+            } else {
+                out = out.trim()
+                skipped = true
+            }
+            continue
+        }
+        out.push(field_text(data, value, token.letter, token.length))
+    }
+    out
+}
+
+/// A number padded to `width`, in the locale's digits.
+priv fn digits(data: Locale, n: u64, width: u64) -> str {
+    let text = "$n"
+    while text.len() < width { text = "0$text" }
+    hemoglot.localize_digits(data.tag, text)
+}
+
+priv fn weekday_index(date: std.time.Date) -> u64 {
+    match std.time.weekday(date) {
+        .Sun => 0,
+        .Mon => 1,
+        .Tue => 2,
+        .Wed => 3,
+        .Thu => 4,
+        .Fri => 5,
+        .Sat => 6,
+    }
+}
+
+/// Where a name of this length sits in its group of abbreviated, wide, narrow
+/// (and, for days, short).
+priv fn width_index(length: u64) -> u64 {
+    if length == 4 {
+        1
+    } else if length == 5 {
+        2
+    } else if length == 6 {
+        3
+    } else {
+        0
+    }
+}
+
+priv fn field_text(data: Locale, value: hemoglot.DateTime, letter: u8, length: u64) -> str {
+    let date = value.at.date
+    let time = value.at.time
+    // There is no year 0: it is 1 BC.
+    let before = date.year <= 0
+    let year: u64 = if before { (1 - date.year).to_u64() } else { date.year.to_u64() }
+    let hour = time.hour.to_u64()
+    let month = date.month.to_u64()
+
+    match letter {
+        'G' => data.markers[6 + 2 * width_index(length) + (if before { 0 } else { 1 })].clone(),
+        'y' => if length == 2 { digits(data, year % 100, 2) } else { digits(data, year, length) },
+        'M' | 'L' => {
+            if length < 3 {
+                digits(data, month, length)
+            } else {
+                let standalone: u64 = if letter == 'L' { 36 } else { 0 }
+                data.months[standalone + 12 * width_index(length) + month - 1].clone()
+            }
+        }
+        'd' => digits(data, date.day.to_u64(), length),
+        'E' | 'c' => {
+            let standalone: u64 = if letter == 'c' { 28 } else { 0 }
+            data.days[standalone + 7 * width_index(length) + weekday_index(date)].clone()
+        }
+        // Locales that write parts of the day list one name for each hour.
+        'B' if data.markers.len() >= 36 => data.markers[12 + hour].clone(),
+        'a' | 'b' | 'B' => data.markers[2 * width_index(length) + (if hour < 12 { 0 } else { 1 })].clone(),
+        'h' => digits(data, if hour % 12 == 0 { 12 } else { hour % 12 }, length),
+        'H' => digits(data, hour, length),
+        'K' => digits(data, hour % 12, length),
+        'k' => digits(data, if hour == 0 { 24 } else { hour }, length),
+        'm' => digits(data, time.minute.to_u64(), length),
+        's' => digits(data, time.second.to_u64(), length),
+        'S' => {
+            let nanos = "${time.nano.to_u64()}"
+            while nanos.len() < 9 { nanos = "0$nanos" }
+            hemoglot.localize_digits(data.tag, nanos[..std.num.min(length, 9)])
+        }
+        _ => "",
+    }
+}
+
+priv fn zone_text(data: Locale, zone: hemoglot.Zone, names: ZoneNames, letter: u8, length: u64) -> str {
+    let long = length >= 4
+    let style: hemoglot.ZoneStyle = match letter {
+        'z' => if long { .Long } else { .Short },
+        'v' => if long { .LongGeneric } else { .ShortGeneric },
+        _ => if long { .LongOffset } else { .ShortOffset },
+    }
+    if letter != 'O' {
+        let find = names.find
+        if find(data.tag, zone, style) is .Some(name) { return name.clone() }
+    }
+    offset_text(data, zone.offset_minutes, long)
+}
+
+/// `GMT+1` or, when long, `GMT+01:00`; plain `GMT` at zero.
+priv fn offset_text(data: Locale, minutes: i32, long: bool) -> str {
+    let shell: str = data.patterns[16].clone()
+    if minutes == 0 { return shell.replace("{0}", "") }
+    // The hour format holds both signs: `+HH:mm;-HH:mm`.
+    let sides = data.patterns[17].split(";")
+    let which: u64 = if minutes < 0 { 1 } else { 0 }
+    let side: str = sides[which].clone()
+    let hours_at = side.find("H") ?? 0
+    let minutes_at = side.find("m") ?? side.len()
+    let hours_end = hours_at
+    while hours_end < side.len() && side.byte(hours_end) == 'H' { hours_end += 1 }
+    let total = if minutes < 0 { -minutes } else { minutes }
+    let hours = (total / 60).to_u64()
+    let rest = (total % 60).to_u64()
+
+    let shown: str = side[..hours_at].clone()
+    shown.push(digits(data, hours, if long { 2 } else { 1 }))
+    if long || rest != 0 {
+        shown.push(side[hours_end..minutes_at])
+        shown.push(digits(data, rest, 2))
+    }
+    shell.replace("{0}", shown)
+}

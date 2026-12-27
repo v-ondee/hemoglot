@@ -1,0 +1,17 @@
+// Locale tags as the CLDR tables spell them.
+namespace hemoglot
+
+/// Lowercase with `-` between subtags: `PT_br` is `pt-br`.
+pub fn normalized_tag(locale: str) -> str {
+    std.text.ascii_lower_str(locale.replace("_", "-"))
+}
+
+/// The tag without its last subtag; empty for a bare language.
+pub fn parent_tag(tag: str) -> str {
+    let end = tag.len()
+    while end > 0 {
+        end -= 1
+        if tag.byte(end) == '-' { break }
+    }
+    tag[..end].clone()
+}

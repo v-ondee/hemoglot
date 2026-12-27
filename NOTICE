@@ -1,0 +1,14 @@
+Hemoglot
+Copyright 2026 Hemoglot contributors
+
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+This product includes material from Project Fluent:
+
+  Copyright 2013 Mozilla Foundation and others (fluent.js)
+  Copyright 2019 Mozilla Foundation and others (the Fluent specification)
+
+  Licensed under the Apache License, Version 2.0.
+
+See THIRD-PARTY-NOTICES.md for the files concerned and for the Unicode data,
+which has its own license.

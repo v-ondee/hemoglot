@@ -1,0 +1,77 @@
+namespace hemoglot_dates
+
+priv fn when(text: str) -> std.time.DateTime fails { std.Malformed } {
+    std.time.utc(std.time.parse_rfc3339(text)?)
+}
+
+/// Formats `$d` with a message written as `source`, without isolation marks.
+priv fn shown(locale: str, source: str, move value: hemoglot.Value) -> str {
+    let bundle = hemoglot.Bundle.new(locale)
+    bundle.set_isolating(false)
+    install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse(source))
+    assert problems.len() == 0
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("d", move value)
+    let errors: Vec<hemoglot.Error> = []
+    let out = bundle.format("m", args, mut errors)
+    assert errors.len() == 0
+    out
+}
+
+test "a date is written in the bundle's language" {
+    let at = when("2026-03-05T14:07:09Z")?
+    assert shown("en", "m = { $$d }\n", hemoglot.Value.date_time(at)) == "3/5/2026"
+    assert shown("de", "m = { DATETIME($$d, dateStyle: \"long\") }\n", hemoglot.Value.date_time(at)) == "5. März 2026"
+    assert shown("fr-CA", "m = { DATETIME($$d, weekday: \"long\", month: \"long\", day: \"numeric\") }\n", hemoglot.Value.date_time(at)) == "jeudi 5 mars"
+    assert shown("ru", "m = { DATETIME($$d, month: \"long\") }\n", hemoglot.Value.date_time(at)) == "март"
+}
+
+test "styles and the clock" {
+    let at = when("2026-03-05T14:07:09Z")?
+    assert shown("en", "m = { DATETIME($$d, timeStyle: \"short\") }\n", hemoglot.Value.date_time(at)) == "2:07\u{202F}PM"
+    assert shown("en", "m = { DATETIME($$d, timeStyle: \"short\", hour12: \"false\") }\n", hemoglot.Value.date_time(at)) == "14:07"
+    assert shown("en", "m = { DATETIME($$d, dateStyle: \"medium\", timeStyle: \"medium\") }\n", hemoglot.Value.date_time(at)) == "Mar 5, 2026, 2:07:09\u{202F}PM"
+}
+
+test "a long date and a time are joined by the locale's word" {
+    let at = when("2026-03-05T14:07:09Z")?
+    let source = "m = { DATETIME($$d, year: \"numeric\", month: \"long\", day: \"numeric\", hour: \"numeric\", minute: \"2-digit\") }\n"
+    assert shown("en", source, hemoglot.Value.date_time(at)) == "March 5, 2026 at 2:07\u{202F}PM"
+}
+
+test "digits, fractions and eras" {
+    let at = when("2026-03-05T14:07:09.25Z")?
+    assert shown("fa", "m = { DATETIME($$d, year: \"numeric\") }\n", hemoglot.Value.date_time(at)) == "۲۰۲۶"
+    assert shown("en", "m = { DATETIME($$d, minute: \"2-digit\", second: \"2-digit\", fractionalSecondDigits: 2) }\n", hemoglot.Value.date_time(at)) == "07:09.25"
+    assert shown("en", "m = { DATETIME($$d, year: \"numeric\", era: \"short\") }\n", hemoglot.Value.date_time(at)) == "2026 AD"
+}
+
+test "parts of the day in Traditional Chinese" {
+    let at = when("2026-03-05T20:30:00Z")?
+    assert shown("zh-TW", "m = { DATETIME($$d, timeStyle: \"short\") }\n", hemoglot.Value.date_time(at)) == "晚上8:30"
+}
+
+test "without zone names a zone is an offset" {
+    let at = when("2026-03-05T14:07:00Z")?
+    let source = "m = { DATETIME($$d, timeStyle: \"long\") }\n"
+    let paris = hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }
+    assert shown("en", source, hemoglot.Value.zoned(at, move paris)) == "2:07:00\u{202F}PM GMT+1"
+    let kolkata = hemoglot.Zone { offset_minutes: 330, id: "Asia/Kolkata", daylight: false }
+    assert shown("en", "m = { DATETIME($$d, hour: \"numeric\", timeZoneName: \"longOffset\") }\n", hemoglot.Value.zoned(at, move kolkata)) == "2\u{202F}PM GMT+05:30"
+    // With no zone on the value there is nothing to name.
+    assert shown("en", source, hemoglot.Value.date_time(at)) == "2:07:00\u{202F}PM"
+}
+
+test "quoted text survives rewriting a pattern" {
+    for pattern in ["h 'o''clock'", "'h' H '''' m", "y'年'M'月'", "HH 'Uhr'"] {
+        let first = tokens(pattern)
+        let second = tokens(join_tokens(tokens(pattern)))
+        assert first.len() == second.len()
+        for i in 0..first.len() {
+            assert first[i].letter == second[i].letter && first[i].text == second[i].text && first[i].length == second[i].length
+        }
+    }
+    assert tokens("h 'o''clock'")[1].text == " o'clock"
+    assert tokens("''")[0].text == "'"
+}

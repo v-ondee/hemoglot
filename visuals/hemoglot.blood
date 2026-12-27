@@ -1,0 +1,293 @@
+/// Hemoglot. One message id, one number, five languages.
+/// Every formatted string below is Hemoglot's own output (isolation marks off).
+/// Stage coordinates: 960 x 540 points. Copy into Bloodshot's src/examples/flagship/ to build.
+namespace bloodshot.hemoglot
+
+priv const BG: ui.Color = ui.Color.srgb(17u8, 14u8, 19u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(244u8, 238u8, 228u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(140u8, 130u8, 142u8, 1.0)
+priv const LINE: ui.Color = ui.Color.srgb(44u8, 37u8, 48u8, 1.0)
+priv const RED: ui.Color = ui.Color.srgb(232u8, 66u8, 82u8, 1.0)
+priv const CHIP: ui.Color = ui.Color.srgb(176u8, 36u8, 56u8, 1.0)
+
+priv const ACT_B: u64 = 4_000_000_000u64
+priv const ACT_C: u64 = 10_000_000_000u64
+priv const ACT_D: u64 = 12_500_000_000u64
+priv const END: u64 = 15_500_000_000u64
+priv const SWAP_A: u64 = 2_000_000_000u64
+
+/// When each count lands in the five-language act: 0, 1, 2, 5.
+priv fn step_ns(i: u64) -> u64 { ACT_B + i * 1_500_000_000u64 }
+
+priv fn ms_before(at: u64, lead: u64) -> u64 { at - bloodshot.ms(lead) }
+
+/// Fast start, long settle.
+priv fn ease_out(u: f32) -> f32 {
+    let v = 1.0 - u
+    1.0 - v * v * v
+}
+
+priv fn ease_in_out(u: f32) -> f32 {
+    if u < 0.5 { 4.0 * u * u * u } else {
+        let v = 2.0 - 2.0 * u
+        1.0 - v * v * v * 0.5
+    }
+}
+
+priv fn glide(t: u64, at: u64, dur: u64) -> f32 { ease_in_out(bloodshot.ramp(t, at, bloodshot.ms(dur))) }
+
+/// Where an element is in its life: rising in from below, at rest, or lifting away.
+@derive(Copy)
+priv struct Motion { dy: f32, opacity: f32, blur: f32 }
+
+priv fn motion(t: u64, enter: u64, exit: u64) -> Motion {
+    let i = ease_out(bloodshot.ramp(t, enter, bloodshot.ms(560)))
+    let u = bloodshot.ramp(t, exit, bloodshot.ms(220))
+    let o = u * u
+    Motion { dy: (1.0 - i) * 18.0 - o * 16.0, opacity: i * (1.0 - o), blur: (1.0 - i) * 6.0 + o * 6.0 }
+}
+
+priv fn open(v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, m: Motion) -> bool {
+    if m.opacity <= 0.004 { return false }
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: m.dy, opacity: m.opacity, blur_px: m.blur })
+    true
+}
+
+priv fn put(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
+    bloodshot.draw_text_spec(mut v, mut stage, key, text, bloodshot.TextSpec { x, y, size_pt: size, face, ink })
+}
+
+/// One line with its own entrance and exit.
+priv fn line(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, m: Motion, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
+    if !open(v, mut stage, m) { return }
+    put(mut v, mut stage, key, text, x, y, size, face, ink)
+    stage.layer_end(v)
+}
+
+priv fn panel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+/// A line never quite reaches zero width, so it grows into view and never pops.
+priv fn thread(w: f32) -> f32 { w.max(0.02) }
+
+/// Melts the last sliver of a shrinking line into the ground.
+priv fn shade(ink: ui.Color, presence: f32) -> ui.Color { bloodshot.mix_color(BG, ink, ui.clamp01(presence * 12.0)) }
+
+/// Act A: the source file beside what it prints.
+priv fn source_act(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, c: Card) {
+    let out = ms_before(ACT_B, 300u64)
+    let swap = glide(t, ms_before(SWAP_A, 180u64), 480u64)
+    let lit = bloodshot.ramp(t, bloodshot.ms(450), bloodshot.ms(300)) * (1.0 - bloodshot.ramp(t, out, bloodshot.ms(180)))
+    let bar_y = 111.0 + 34.0 * swap
+    panel(mut v, "bar", 84.0, bar_y, thread(792.0 * ease_out(lit)), 32.0, 6.0, shade(LINE, lit))
+    panel(mut v, "tab", 84.0, bar_y, thread(4.0 * lit), 32.0, 2.0, shade(RED, lit))
+    line(mut v, mut stage, motion(t, bloodshot.ms(0), out), "file", "en.ftl", 96.0, 56.0, 14.0, ui.FACE_MONO, DIM)
+    line(mut v, mut stage, motion(t, bloodshot.ms(60), out), "c0", r"unread = { $count ->", 96.0, 82.0, 19.0, ui.FACE_MONO, PAPER)
+    line(mut v, mut stage, motion(t, bloodshot.ms(120), out), "c1", r"    [one] You have { $count } unread message.", 96.0, 116.0, 19.0, ui.FACE_MONO, bloodshot.mix_color(PAPER, DIM, swap))
+    line(mut v, mut stage, motion(t, bloodshot.ms(180), out), "c2", r"   *[other] You have { $count } unread messages.", 96.0, 150.0, 19.0, ui.FACE_MONO, bloodshot.mix_color(DIM, PAPER, swap))
+    line(mut v, mut stage, motion(t, bloodshot.ms(240), out), "c3", "}", 96.0, 184.0, 19.0, ui.FACE_MONO, PAPER)
+
+    let grow = ease_out(bloodshot.ramp(t, bloodshot.ms(200), bloodshot.ms(700))) * (1.0 - glide(t, out, 320u64))
+    panel(mut v, "rule", 96.0, 262.0, thread(768.0 * grow), 1.0, 0.0, shade(LINE, grow))
+    line(mut v, mut stage, motion(t, bloodshot.ms(260), out), "count-k", r"$count", 96.0, 292.0, 15.0, ui.FACE_MONO, DIM)
+
+    let roll_out = ms_before(SWAP_A, 260u64)
+    let roll_in = ms_before(SWAP_A, 40u64)
+    line(mut v, mut stage, motion(t, bloodshot.ms(300), roll_out), "count1", "1", 96.0, 312.0, 56.0, ui.FACE_SEMIBOLD, RED)
+    line(mut v, mut stage, motion(t, roll_in, out), "count2", "2", 96.0, 312.0, 56.0, ui.FACE_SEMIBOLD, RED)
+
+    // The sentence stays; only the digit rolls and the "s" arrives.
+    let said_in = bloodshot.ms(350)
+    let digit_x = 96.0 + c.pre_w
+    let shift = glide(t, roll_out, 460u64)
+    let tail_x = digit_x + c.one_w + (c.two_w - c.one_w) * shift
+    let dot_x = tail_x + c.body_w + c.s_w * shift
+    line(mut v, mut stage, motion(t, said_in, out), "pre", "You have ", 96.0, 410.0, 46.0, ui.FACE_SEMIBOLD, PAPER)
+    line(mut v, mut stage, motion(t, said_in, roll_out), "d1", "1", digit_x, 410.0, 46.0, ui.FACE_SEMIBOLD, PAPER)
+    line(mut v, mut stage, motion(t, roll_in, out), "d2", "2", digit_x, 410.0, 46.0, ui.FACE_SEMIBOLD, PAPER)
+    slid(mut v, mut stage, motion(t, said_in, out), "body", " unread message", digit_x + c.one_w, tail_x, 410.0, PAPER)
+    line(mut v, mut stage, motion(t, roll_in, out), "s", "s", tail_x + c.body_w, 410.0, 46.0, ui.FACE_SEMIBOLD, RED)
+    slid(mut v, mut stage, motion(t, said_in, out), "dot", ".", digit_x + c.one_w + c.body_w, dot_x, 410.0, PAPER)
+}
+
+/// A line that travels sideways as a layer, so its glyphs never re-snap.
+priv fn slid(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, m: Motion, key: str, text: str, home: f32, x: f32, y: f32, ink: ui.Color) {
+    if m.opacity <= 0.004 { return }
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx: x - home, ty: m.dy, opacity: m.opacity, blur_px: m.blur })
+    put(mut v, mut stage, key, text, home, y, 46.0, ui.FACE_SEMIBOLD, ink)
+    stage.layer_end(v)
+}
+
+priv fn row_y(i: u64) -> f32 { 150.0 + i.to_f32() * 70.0 }
+
+priv fn lag(i: u64, each: u64) -> u64 { bloodshot.ms(i * each) }
+
+/// The language column. It holds still from the plural act into the formats act.
+priv fn rows(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let names = ["English", "Français", "Polski", "العربية", "日本語"]
+    for i in 0..5 {
+        let name = names[i]
+        let y = row_y(i)
+        let out = ms_before(ACT_D, 440u64) + lag(i, 35u64)
+        let grow = ease_out(bloodshot.ramp(t, ACT_B + lag(i, 60u64), bloodshot.ms(700))) * (1.0 - glide(t, out, 320u64))
+        panel(mut v, "sep$i", 64.0, y - 20.0, thread(832.0 * grow), 1.0, 0.0, shade(LINE, grow))
+        line(mut v, mut stage, motion(t, ACT_B + lag(i, 60u64), out), "name$i", name, 64.0, y + 4.0, 17.0, ui.FACE_MEDIUM, DIM)
+    }
+}
+
+/// When plural count `s` takes over; the fifth entry is the end of the act.
+priv fn turn_ns(s: u64) -> u64 { if s < 4u64 { step_ns(s) } else { ACT_C } }
+
+priv fn enter_ns(s: u64, i: u64) -> u64 { ms_before(turn_ns(s), 40u64) + lag(i, 55u64) }
+
+priv fn exit_ns(s: u64, i: u64) -> u64 { ms_before(turn_ns(s + 1u64), 260u64) + lag(i, 55u64) }
+
+/// Act B: the same id and number in five bundles. The chip is the CLDR plural category.
+priv fn plural_act(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let counts = ["0", "1", "2", "5"]
+    let cats = [
+        ["other", "one", "other", "other"]
+        ["one", "one", "other", "other"]
+        ["many", "one", "few", "many"]
+        ["zero", "one", "two", "few"]
+        ["other", "other", "other", "other"]
+    ]
+    let said = [
+        ["You have 0 unread messages.", "You have 1 unread message.", "You have 2 unread messages.", "You have 5 unread messages."]
+        ["Vous avez 0 message non lu.", "Vous avez 1 message non lu.", "Vous avez 2 messages non lus.", "Vous avez 5 messages non lus."]
+        ["Masz 0 nieprzeczytanych wiadomości.", "Masz 1 nieprzeczytaną wiadomość.", "Masz 2 nieprzeczytane wiadomości.", "Masz 5 nieprzeczytanych wiadomości."]
+        ["ليس لديك رسائل غير مقروءة.", "لديك رسالة واحدة غير مقروءة.", "لديك رسالتان غير مقروءتين.", "لديك 5 رسائل غير مقروءة."]
+        ["未読メッセージが0件あります。", "未読メッセージが1件あります。", "未読メッセージが2件あります。", "未読メッセージが5件あります。"]
+    ]
+    let head = motion(t, ACT_B, ms_before(ACT_C, 260u64))
+    line(mut v, mut stage, head, "title-b", "Same id. Same number.", 64.0, 48.0, 30.0, ui.FACE_SEMIBOLD, PAPER)
+    line(mut v, mut stage, head, "call", r"unread  $count =", 672.0, 62.0, 17.0, ui.FACE_MONO, DIM)
+    for s in 0..4 {
+        let m = motion(t, enter_ns(s, 0u64), exit_ns(s, 0u64))
+        line(mut v, mut stage, Motion { dy: m.dy * 1.8, ..m }, "n$s", counts[s], 862.0, 34.0, 56.0, ui.FACE_SEMIBOLD, RED)
+    }
+    for i in 0..5 {
+        let y = row_y(i)
+        let row = motion(t, enter_ns(0u64, i), exit_ns(3u64, i))
+        // The chip warms when the category changes and cools while the count holds.
+        let heat: f32 = 0.0
+        for s in 1..4 {
+            let at = enter_ns(s, i)
+            let target: f32 = if cats[i][s] != cats[i][s - 1] { 1.0 } else { 0.0 }
+            heat += (target - heat) * glide(t, at, 260u64)
+            heat *= 1.0 - 0.4 * bloodshot.ramp(t, at + bloodshot.ms(300), bloodshot.ms(700)) * target
+        }
+        if open(v, mut stage, row) {
+            panel(mut v, "chip$i", 170.0, y + 2.0, 72.0, 24.0, 12.0, bloodshot.mix_color(LINE, CHIP, heat))
+            stage.layer_end(v)
+        }
+        for s in 0..4 {
+            let m = motion(t, enter_ns(s, i), exit_ns(s, i))
+            let cat = cats[i][s]
+            let w = cat.len().to_f32() * 7.8
+            line(mut v, mut stage, m, "cat$i-$s", cat, 206.0 - w * 0.5, y + 6.0, 13.0, ui.FACE_MONO, PAPER)
+            line(mut v, mut stage, m, "said$i-$s", said[i][s], 274.0, y - 2.0, 27.0, ui.FACE_MEDIUM, PAPER)
+        }
+    }
+}
+
+/// Act C: the same bundles write numbers and dates their own way.
+priv fn format_act(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let totals = ["1,234,567.89", "1 234 567,89", "1 234 567,89", "1,234,567.89", "1,234,567.89"]
+    let dates = ["March 5, 2026", "5 mars 2026", "5 marca 2026", "5 مارس 2026", "2026年3月5日"]
+    line(mut v, mut stage, motion(t, ACT_C, ms_before(ACT_D, 440u64)), "title-c", "Numbers and dates, too.", 64.0, 48.0, 30.0, ui.FACE_SEMIBOLD, PAPER)
+    for i in 0..5 {
+        let y = row_y(i)
+        let out = ms_before(ACT_D, 440u64) + lag(i, 35u64)
+        let enter = ms_before(ACT_C, 40u64) + lag(i, 55u64)
+        line(mut v, mut stage, motion(t, enter, out), "total$i", totals[i], 274.0, y - 2.0, 27.0, ui.FACE_MEDIUM, PAPER)
+        line(mut v, mut stage, motion(t, enter + bloodshot.ms(90), out), "date$i", dates[i], 610.0, y - 2.0, 27.0, ui.FACE_MEDIUM, PAPER)
+    }
+}
+
+priv fn end_act(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, c: Card) {
+    let out = ms_before(END, 320u64)
+    let m = motion(t, ms_before(ACT_D, 40u64), out)
+    if m.opacity > 0.004 {
+        let grown = 0.94 + 0.06 * ease_out(bloodshot.ramp(t, ms_before(ACT_D, 40u64), bloodshot.ms(900)))
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: m.dy, sx: grown, sy: grown, anchor_x: 480.0, anchor_y: 236.0, opacity: m.opacity, blur_px: m.blur })
+        put(mut v, mut stage, "name", "Hemoglot", 480.0 - c.name_w * 0.5, 178.0, 96.0, ui.FACE_BOLD, PAPER)
+        stage.layer_end(v)
+    }
+    let w = 64.0 * ease_out(bloodshot.ramp(t, ACT_D + bloodshot.ms(150), bloodshot.ms(600))) * (1.0 - glide(t, out, 300u64))
+    panel(mut v, "drop", 480.0 - w * 0.5, 310.0, thread(w), 4.0, 2.0, shade(RED, w / 8.0))
+    line(mut v, mut stage, motion(t, ACT_D + bloodshot.ms(220), out), "tag", "Project Fluent localization for Blood", 480.0 - c.tag_w * 0.5, 340.0, 24.0, ui.FACE_MEDIUM, PAPER)
+    line(mut v, mut stage, motion(t, ACT_D + bloodshot.ms(360), out), "more", "Fluent 1.0  ·  every CLDR locale  ·  negotiation and fallback", 480.0 - c.more_w * 0.5, 384.0, 16.0, ui.FACE_REGULAR, DIM)
+}
+
+@derive(Copy)
+pub struct Card {
+    pub name_w: f32, pub tag_w: f32, pub more_w: f32
+    pub pre_w: f32, pub one_w: f32, pub two_w: f32, pub body_w: f32, pub s_w: f32
+}
+
+impl bloodshot.Painter for Card {
+    fn draw(c: Card, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let root_st = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // Neighbouring acts overlap, so each one hands over while the next arrives.
+            let early = bloodshot.ms(400)
+            let late = bloodshot.ms(400)
+            // These three own lines that grow from nothing, so they are declared on every frame.
+            source_act(mut v, mut stage, t, c)
+            rows(mut v, mut stage, t)
+            if t + early >= ACT_B && t < ACT_C + late { plural_act(mut v, mut stage, t) }
+            if t + early >= ACT_C && t < ACT_D + late { format_act(mut v, mut stage, t) }
+            end_act(mut v, mut stage, t, c)
+        }
+    }
+}
+
+pub fn hemoglot_scene() -> bloodshot.Scene<Card> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Source")
+    seq.seek(ACT_B)
+    let _ = seq.beat("Plurals")
+    seq.seek(ACT_C)
+    let _ = seq.beat("Formats")
+    seq.seek(ACT_D)
+    let _ = seq.beat("Name")
+    seq.seek(END)
+    let track = audio.sfx.Track.new(END, 48000u32)
+    track.add_harmonic_tick(0.5, 440.0, -0.2, -18.0)
+    track.add_harmonic_tick(2.0, 660.0, -0.2, -14.0)
+    for i in 0..4 {
+        let pitch: f64 = if i == 0 { 440.0 } else if i == 1 { 523.25 } else if i == 2 { 587.33 } else { 659.25 }
+        track.add_harmonic_tick(4.0 + i.to_f64() * 1.5, pitch, 0.25, -14.0)
+    }
+    track.add_harmonic_tick(10.0, 523.25, 0.0, -16.0)
+    track.add_harmonic_tick(12.5, 440.0, -0.3, -12.0)
+    track.add_harmonic_tick(12.5, 659.25, 0.3, -14.0)
+    let path = "target/hemoglot.wav"
+    bloodshot.write_wav_i16(path, track.master_clean(-21.5, -2.5))?
+    bloodshot.Scene<Card> {
+        title: "Hemoglot", duration_ns: END, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60(), auto_glide: true
+        rig: Card {
+            name_w: bloodshot.exact_advance("Hemoglot", 96.0, ui.FACE_BOLD)
+            tag_w: bloodshot.exact_advance("Project Fluent localization for Blood", 24.0, ui.FACE_MEDIUM)
+            more_w: bloodshot.exact_advance("Fluent 1.0  ·  every CLDR locale  ·  negotiation and fallback", 16.0, ui.FACE_REGULAR)
+            pre_w: bloodshot.exact_advance("You have ", 46.0, ui.FACE_SEMIBOLD)
+            one_w: bloodshot.exact_advance("1", 46.0, ui.FACE_SEMIBOLD)
+            two_w: bloodshot.exact_advance("2", 46.0, ui.FACE_SEMIBOLD)
+            body_w: bloodshot.exact_advance(" unread message", 46.0, ui.FACE_SEMIBOLD)
+            s_w: bloodshot.exact_advance("s", 46.0, ui.FACE_SEMIBOLD)
+        }
+        audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(hemoglot_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Hemoglot: ${e.detail}"); 1u8 }
+        }
+    }
+}

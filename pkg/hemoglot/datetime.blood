@@ -1,0 +1,95 @@
+// Dates as the core sees them: the value, the options a translation may set, and
+// ISO 8601 text. Localized names come from the `hemoglot_dates` package.
+namespace hemoglot
+
+/// A civil date and time with the options it is formatted with. The app converts
+/// an instant to the reader's time zone (see `pkg/time`) before passing it in.
+pub struct DateTime {
+    pub at: std.time.DateTime
+    /// Where `at` was read; `.None` shows no time zone.
+    pub zone: Option<Zone>
+    pub options: DateTimeOptions
+}
+
+pub struct Zone {
+    /// Minutes east of UTC at that moment, daylight saving included.
+    pub offset_minutes: i32
+    /// The IANA name, such as `Europe/Paris`; empty when unknown.
+    pub id: str
+    /// Whether daylight saving time was in force.
+    pub daylight: bool
+}
+
+@derive(Copy, Eq)
+pub enum FieldStyle {
+    Numeric,
+    TwoDigit,
+    Narrow,
+    Short,
+    Long,
+}
+
+@derive(Copy, Eq)
+pub enum FormatLength {
+    Full,
+    Long,
+    Medium,
+    Short,
+}
+
+@derive(Copy, Eq)
+pub enum ZoneStyle {
+    Short,
+    Long,
+    ShortOffset,
+    LongOffset,
+    ShortGeneric,
+    LongGeneric,
+}
+
+/// The `Intl.DateTimeFormat` options. A date or time style takes the place of
+/// the single fields.
+@derive(Copy, Default)
+pub struct DateTimeOptions {
+    pub date_style: Option<FormatLength>
+    pub time_style: Option<FormatLength>
+    pub weekday: Option<FieldStyle>
+    pub era: Option<FieldStyle>
+    pub year: Option<FieldStyle>
+    pub month: Option<FieldStyle>
+    pub day: Option<FieldStyle>
+    pub hour: Option<FieldStyle>
+    pub minute: Option<FieldStyle>
+    pub second: Option<FieldStyle>
+    pub fraction_digits: Option<u8>
+    pub hour12: Option<bool>
+    pub zone_name: Option<ZoneStyle>
+}
+
+pub fn Value.date_time(at: std.time.DateTime) -> Value {
+    .DateTime(DateTime { at, zone: .None, options: DateTimeOptions.default() })
+}
+
+pub fn Value.zoned(at: std.time.DateTime, move zone: Zone) -> Value {
+    .DateTime(DateTime { at, zone: .Some(move zone), options: DateTimeOptions.default() })
+}
+
+/// What a date shows without a date formatter.
+priv fn iso_date_time(value: DateTime) -> str {
+    let text = "${value.at}"
+    if value.zone is .Some(zone) {
+        let minutes = zone.offset_minutes
+        let sign: str = if minutes < 0 { "-" } else { "+" }
+        let minutes = if minutes < 0 { -minutes } else { minutes }
+        text.push(sign)
+        push_two(mut text, (minutes / 60).to_u64())
+        text.push(":")
+        push_two(mut text, (minutes % 60).to_u64())
+    }
+    text
+}
+
+priv fn push_two(mut out: str, n: u64) {
+    if n < 10 { out.push("0") }
+    out.push_u64(n)
+}

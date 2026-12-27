@@ -1,0 +1,126 @@
+// Every sample number CLDR publishes must get the category it is listed under.
+namespace hemoglot
+
+priv const CATEGORIES: [str; 6] = ["zero", "one", "two", "few", "many", "other"]
+
+test "cardinal samples from CLDR" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read_text("tools/cldr_gen/data/plurals.json")?
+        assert check_samples(data, "plurals-type-cardinal", false)? > 7000
+    }
+}
+
+test "ordinal samples from CLDR" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read_text("tools/cldr_gen/data/ordinals.json")?
+        assert check_samples(data, "plurals-type-ordinal", true)? > 2000
+    }
+}
+
+/// Returns how many samples were checked.
+priv fn check_samples(json: str, table: str, ordinal: bool) -> u64 fails { std.json.Bad } {
+    let checked: u64 = 0
+    let wrong: Vec<str> = []
+    let data = std.json.Value.parse(json)?
+    let .Some(supplemental) = data.get_view("supplemental") else { return 0 }
+    let .Some(locales) = supplemental.get_view(table) else { return 0 }
+    let .Object { keys, values } = locales else { return 0 }
+    for index in 0..keys.len() {
+        let rules = plural_rules(keys[index])
+        let rule = if ordinal { rules.ordinal } else { rules.cardinal }
+        for category in CATEGORIES {
+            let .Some(found) = values[index].get_view("pluralRule-count-$category") else { continue }
+            let .Some(text) = found.as_str() else { continue }
+            for sample in samples(text) {
+                let parts = sample.split(".")
+                let fraction: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+                let got = plural_rule(rule, operands(parts[0], fraction))
+                if got != category { wrong.push("${keys[index]} $sample: $got, not $category") }
+                checked += 1
+            }
+        }
+    }
+    let shown: str = if wrong.len() > 5 { std.text.join(wrong.slice(0, 5), "; ") } else { std.text.join(wrong, "; ") }
+    assert shown == ""
+    checked
+}
+
+/// The numbers in `... @integer 0, 2~4, … @decimal 0.0~0.2`, ranges expanded.
+/// Compact forms such as `1c6` are left out.
+priv fn samples(rule: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let groups = rule.split("@")
+    for group in 1..groups.len() {
+        let space = groups[group].find(" ") ?? 0
+        let list: str = groups[group][space..].clone()
+        for item in list.split(",") {
+            let text = item.trim()
+            if text.is_empty() || text == "…" || text.contains("c") || text.contains("e") { continue }
+            let bounds = text.split("~")
+            if bounds.len() == 1 {
+                out.push(text.clone())
+                continue
+            }
+            let places = decimals(bounds[0])
+            let low = std.num.parse_u64(bounds[0].replace(".", "")) ?? 0
+            let high = std.num.parse_u64(bounds[1].replace(".", "")) ?? 0
+            for scaled in low..=high {
+                out.push(unscale(scaled, places))
+            }
+        }
+    }
+    out
+}
+
+priv fn decimals(number: str) -> u64 {
+    let parts = number.split(".")
+    if parts.len() > 1 { parts[1].len() } else { 0 }
+}
+
+/// `unscale(5, 2)` is `0.05`.
+priv fn unscale(scaled: u64, places: u64) -> str {
+    let digits = "$scaled"
+    if places == 0 { return digits }
+    while digits.len() <= places { digits = "0$digits" }
+    let cut = digits.len() - places
+    "${digits[..cut]}.${digits[cut..]}"
+}
+
+test "locales fall back by dropping subtags" {
+    assert plural_rules("pt-AO").cardinal == plural_rules("pt").cardinal
+    assert plural_rules("pt-PT").cardinal != plural_rules("pt").cardinal
+    assert plural_rules("PT_pt").cardinal == plural_rules("pt-PT").cardinal
+    assert plural_rules("ru-Cyrl-RU").cardinal == plural_rules("ru").cardinal
+    assert plural_rules("tlh").cardinal == 0 && plural_rules("").cardinal == 0
+    assert CLDR_VERSION == "49"
+}
+
+test "very long numbers keep the digits the rules read" {
+    let russian = plural_rules("ru").cardinal
+    assert plural_rule(russian, operands("123456789012345678901234567821", "")) == "one"
+    // Ends in the digits of 1 but is not 1.
+    let english = plural_rules("en").cardinal
+    assert plural_rule(english, operands("10000000000000000000000000000001", "")) == "other"
+}
+
+priv fn plural_of(locale: str, amount: Value) -> str {
+    let bundle = Bundle.new(locale)
+    bundle.set_isolating(false)
+    let ftl = "m = { $$n ->\n  [zero] zero\n  [one] one\n  [two] two\n  [few] few\n  [many] many\n *[other] other\n }"
+    assert bundle.add_resource(parse(ftl)).is_empty()
+    let args: Map<str, Value> = Map.new()
+    args.insert("n", amount.clone())
+    let errors: Vec<Error> = []
+    bundle.format("m", args, mut errors)
+}
+
+test "messages select by the bundle's locale" {
+    assert plural_of("ru", Value.int(1)) == "one"
+    assert plural_of("ru", Value.int(3)) == "few"
+    assert plural_of("ru", Value.int(11)) == "many"
+    assert plural_of("ru", Value.float(1.5)) == "other"
+    assert plural_of("ar", Value.int(0)) == "zero"
+    assert plural_of("ar", Value.int(2)) == "two"
+    assert plural_of("fr", Value.int(0)) == "one"
+    assert plural_of("ja", Value.int(1)) == "other"
+}

@@ -1,0 +1,77 @@
+// CLDR plural categories. The rules themselves are in plural_data.blood.
+namespace hemoglot
+
+/// The values CLDR conditions read, taken from a number as it is shown.
+@derive(Copy)
+priv struct Operands {
+    /// The integer part.
+    i: u64
+    /// How many fraction digits are shown.
+    v: u64
+    /// The same without trailing zeros.
+    w: u64
+    /// The fraction digits as an integer.
+    f: u64
+    /// The same without trailing zeros.
+    t: u64
+}
+
+/// Rules only test small values and remainders by powers of ten up to a million,
+/// so longer numbers keep their last 18 digits and stay above any small value.
+priv const OPERAND_LIMIT: u64 = 1_000_000_000_000_000_000
+
+priv fn digits_value(digits: str) -> u64 {
+    let value: u64 = 0
+    let long = false
+    for i in 0..digits.len() {
+        value = value * 10 + (digits.byte(i) - '0').to_u64()
+        if value >= OPERAND_LIMIT {
+            value = value % OPERAND_LIMIT
+            long = true
+        }
+    }
+    if long { value + OPERAND_LIMIT } else { value }
+}
+
+priv fn operands(integer: str, fraction: str) -> Operands {
+    let significant = fraction.len()
+    while significant > 0 && fraction.byte(significant - 1) == '0' { significant -= 1 }
+    Operands {
+        i: digits_value(integer),
+        v: fraction.len(),
+        w: significant,
+        f: digits_value(fraction),
+        t: digits_value(fraction[..significant]),
+    }
+}
+
+/// The rule sets a locale uses, found once per bundle.
+@derive(Copy)
+priv struct PluralRules {
+    cardinal: u64
+    ordinal: u64
+}
+
+/// Looks the locale up, dropping subtags until CLDR knows it: `pt-AO`, then `pt`.
+/// An unknown locale answers "other" to everything.
+priv fn plural_rules(locale: str) -> PluralRules {
+    let tag = normalized_tag(locale)
+    PluralRules { cardinal: find_rule(tag, false), ordinal: find_rule(tag, true) }
+}
+
+priv fn find_rule(tag: str, ordinal: bool) -> u64 {
+    let prefix = tag.clone()
+    while !prefix.is_empty() {
+        let found = if ordinal { ordinal_rule(prefix) } else { cardinal_rule(prefix) }
+        if found is .Some(rule) { return rule }
+        prefix = parent_tag(prefix)
+    }
+    0
+}
+
+priv fn plural_category(rules: PluralRules, n: Number) -> str {
+    if !is_finite(n.amount) { return "other" }
+    let digits = round_digits(decimal_text(n.amount), n.options)
+    let rule = if n.options.ordinal { rules.ordinal } else { rules.cardinal }
+    plural_rule(rule, operands(digits.integer, digits.fraction))
+}

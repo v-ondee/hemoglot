@@ -1,0 +1,49 @@
+namespace hemoglot_zones
+
+priv fn when(text: str) -> std.time.DateTime fails { std.Malformed } {
+    std.time.utc(std.time.parse_rfc3339(text)?)
+}
+
+priv fn named(locale: str, id: str, daylight: bool, style: hemoglot.ZoneStyle) -> str {
+    let zone = hemoglot.Zone { offset_minutes: 0, id: id.clone(), daylight }
+    zone_name(locale, zone, style) ?? "none"
+}
+
+test "names follow the zone, the season and the language" {
+    assert named("en", "Europe/Paris", false, .Long) == "Central European Standard Time"
+    assert named("en", "Europe/Paris", true, .Long) == "Central European Summer Time"
+    assert named("en", "Europe/London", true, .Long) == "British Summer Time"
+    assert named("de", "America/New_York", false, .LongGeneric) == "Nordamerikanische Ostküstenzeit"
+    assert named("en", "Asia/Kolkata", false, .LongGeneric) == "India Standard Time"
+    assert named("en", "America/New_York", true, .Short) == "EDT"
+}
+
+test "older zone ids are followed to the current ones" {
+    assert named("en", "Asia/Calcutta", false, .Long) == named("en", "Asia/Kolkata", false, .Long)
+}
+
+test "an unknown zone has no name" {
+    assert named("en", "Mars/Olympus_Mons", false, .Long) == "none"
+    assert named("en", "", false, .Long) == "none"
+    assert named("en", "Europe/Paris", false, .ShortOffset) == "none"
+}
+
+test "install writes dates with zone names" {
+    let bundle = hemoglot.Bundle.new("en")
+    bundle.set_isolating(false)
+    install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse("m = { DATETIME($$d, timeStyle: \"full\") }\n"))
+    assert problems.len() == 0
+    let args: Map<str, hemoglot.Value> = Map.new()
+    let zone = hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }
+    args.insert("d", hemoglot.Value.zoned(when("2026-03-05T14:07:00Z")?, move zone))
+    let errors: Vec<hemoglot.Error> = []
+    assert bundle.format("m", args, mut errors) == "2:07:00\u{202F}PM Central European Standard Time"
+}
+
+test "a name is found only where an entry starts" {
+    let table = "Etc/GMT/ls=a\u{1F}GMT/ls=b\u{1F}GMT/ld=c"
+    assert find_name(table, "GMT/ls=") is .Some(standard) && standard == "b"
+    assert find_name(table, "GMT/ld=") is .Some(daylight) && daylight == "c"
+    assert find_name(table, "MT/ls=") is .None
+}

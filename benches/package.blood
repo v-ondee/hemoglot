@@ -1,0 +1,5 @@
+Package {
+    name: "benches"
+    caps: []
+    deps: [Dep { name: "hemoglot" }, Dep { name: "hemoglot_dates" }, Dep { name: "hemoglot_zones" }]
+}

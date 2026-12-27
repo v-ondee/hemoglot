@@ -1,0 +1,55 @@
+// Fallback across locales: a message is taken from the first bundle that has it.
+namespace hemoglot
+
+/// Bundles in order of preference, usually one for each negotiated locale.
+pub struct Localization {
+    priv bundles: Vec<Bundle>
+}
+
+pub fn Localization.new(move bundles: Vec<Bundle>) -> Localization {
+    Localization { bundles }
+}
+
+pub fn Localization.has_message(l: Localization, id: str) -> bool {
+    for bundle in l.bundles {
+        if bundle.has_message(id) { return true }
+    }
+    false
+}
+
+/// The locale a message would be shown in, for instance to mark the language of
+/// a piece of a page.
+pub fn Localization.locale_of(l: Localization, id: str) -> Option<str> {
+    for bundle in l.bundles {
+        if bundle.has_message(id) { return .Some(bundle.locale()) }
+    }
+    .None
+}
+
+/// Like `Bundle.format`. Each bundle passed over because it lacks the message
+/// reports `UnknownMessage` with its locale.
+pub fn Localization.format(l: Localization, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    for bundle in l.bundles {
+        if bundle.has_message(id) { return bundle.format(id, args, mut errors) }
+        note_missing(bundle, id, mut errors)
+    }
+    if l.bundles.is_empty() { errors.push(failure(.UnknownMessage, id)) }
+    "{$id}"
+}
+
+/// The message is chosen by its id: an attribute missing from that bundle is not
+/// looked up in the next one, so a message is never a mix of two languages.
+pub fn Localization.format_attribute(l: Localization, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    for bundle in l.bundles {
+        if bundle.has_message(id) { return bundle.format_attribute(id, attr, args, mut errors) }
+        note_missing(bundle, id, mut errors)
+    }
+    if l.bundles.is_empty() { errors.push(failure(.UnknownMessage, id)) }
+    "{$id.$attr}"
+}
+
+priv fn note_missing(bundle: Bundle, id: str, mut errors: Vec<Error>) {
+    let first = errors.len()
+    errors.push(failure(.UnknownMessage, id))
+    stamp(bundle.locale, mut errors, first)
+}

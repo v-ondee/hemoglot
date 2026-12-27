@@ -1,0 +1,446 @@
+// Choosing a pattern: a style's own, or the closest match for the fields asked
+// for (Unicode TR35, "Matching Skeletons").
+namespace hemoglot_dates
+
+/// Field positions in a `Shape`.
+priv const ERA: u64 = 0
+priv const YEAR: u64 = 1
+priv const MONTH: u64 = 2
+priv const WEEKDAY: u64 = 3
+priv const DAY: u64 = 4
+priv const HOUR: u64 = 5
+priv const MINUTE: u64 = 6
+priv const SECOND: u64 = 7
+priv const ZONE: u64 = 8
+priv const FIELDS: u64 = 9
+/// What `field_of` answers for a letter that is not one of them.
+priv const OTHER: u64 = 9
+
+/// The letter written for each field when a pattern has to be made up.
+priv const LETTERS: [str; 9] = ["G", "y", "M", "E", "d", "h", "m", "s", "z"]
+
+/// Which fields a skeleton or pattern has, and how long each is.
+@derive(Copy)
+priv struct Shape {
+    lengths: [u8; 9]
+    /// Whether the hour runs to 12.
+    half_day: bool
+}
+
+/// A run of one pattern letter, or literal text (`letter` 0).
+priv struct Token {
+    letter: u8
+    length: u64
+    text: str
+}
+
+priv fn tokens(pattern: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let literal = ""
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        if c == '\'' {
+            // `''` is a quote; otherwise text up to the next quote is literal.
+            i += 1
+            if i < pattern.len() && pattern.byte(i) == '\'' {
+                literal.push("'")
+                i += 1
+                continue
+            }
+            let start = i
+            while i < pattern.len() {
+                if pattern.byte(i) == '\'' {
+                    // `''` inside quotes is a quote too; a single one ends them.
+                    if i + 1 >= pattern.len() || pattern.byte(i + 1) != '\'' { break }
+                    literal.push(pattern[start..i + 1])
+                    i += 2
+                    start = i
+                    continue
+                }
+                i += 1
+            }
+            literal.push(pattern[start..i])
+            i += 1
+        } else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+            let start = i
+            while i < pattern.len() && pattern.byte(i) == c { i += 1 }
+            if !literal.is_empty() {
+                out.push(Token { letter: 0, length: 0, text: std.mem.take(mut literal) })
+            }
+            out.push(Token { letter: c, length: i - start, text: "" })
+        } else {
+            let start = i
+            while i < pattern.len() {
+                let next = pattern.byte(i)
+                if next == '\'' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') { break }
+                i += 1
+            }
+            literal.push(pattern[start..i])
+        }
+    }
+    if !literal.is_empty() { out.push(Token { letter: 0, length: 0, text: move literal }) }
+    out
+}
+
+/// Puts tokens back into pattern text, quoting the literals.
+priv fn join_tokens(list: Vec<Token>) -> str {
+    let out = ""
+    for token in list {
+        if token.letter == 0 {
+            // Inside quotes `''` is a quote; leading quotes go outside, where
+            // the same pair cannot be read as opening a run.
+            let start: u64 = 0
+            while start < token.text.len() && token.text.byte(start) == '\'' {
+                out.push("''")
+                start += 1
+            }
+            if start < token.text.len() {
+                let rest: str = token.text[start..].clone()
+                out.push("'${rest.replace("'", "''")}'")
+            }
+        } else {
+            let letter = std.text.from_scalar(token.letter.to_u32())
+            for i in 0..token.length {
+                out.push(letter)
+            }
+        }
+    }
+    out
+}
+
+priv fn field_of(letter: u8) -> u64 {
+    match letter {
+        'G' => ERA,
+        'y' => YEAR,
+        'M' | 'L' => MONTH,
+        'E' | 'c' => WEEKDAY,
+        'd' => DAY,
+        'h' | 'H' | 'K' | 'k' => HOUR,
+        'm' => MINUTE,
+        's' => SECOND,
+        'z' | 'O' | 'v' => ZONE,
+        _ => OTHER,
+    }
+}
+
+priv fn empty_shape() -> Shape {
+    Shape { lengths: [0, 0, 0, 0, 0, 0, 0, 0, 0], half_day: false }
+}
+
+/// The shape of a pattern, and whether it has letters no shape can hold.
+priv fn shape_of(pattern: str) -> (Shape, bool) {
+    let shape = empty_shape()
+    let foreign = false
+    for token in tokens(pattern) {
+        if token.letter == 0 { continue }
+        let field = field_of(token.letter)
+        if field == OTHER {
+            // A day period comes with a 12-hour clock.
+            if token.letter != 'a' && token.letter != 'b' && token.letter != 'B' { foreign = true }
+            continue
+        }
+        // One to three letters of a weekday or era all mean "abbreviated".
+        let short = (field == WEEKDAY || field == ERA) && token.length < 3
+        shape.lengths[field] = if short { 3 } else { token.length.to_u8() }
+        if field == ZONE {
+            let class: u64 = if token.letter == 'v' { 20 } else if token.letter == 'O' { 10 } else { 0 }
+            shape.lengths[field] = (class + token.length).to_u8()
+        }
+        if token.letter == 'h' || token.letter == 'K' { shape.half_day = true }
+    }
+    (shape, foreign)
+}
+
+/// A skeleton that names a day period is for a request this package cannot make.
+priv fn names_period(skeleton: str) -> bool {
+    skeleton.contains("a") || skeleton.contains("b") || skeleton.contains("B")
+}
+
+/// Offset styles (10 to 19) only take candidates written with an offset.
+priv fn is_offset_zone(length: u64) -> bool {
+    length >= 10 && length < 20
+}
+
+priv fn is_text(field: u64, length: u64) -> bool {
+    field == WEEKDAY || field == ERA || (field == MONTH && length >= 3)
+}
+
+/// How far a candidate is from the request; `.None` if the fields differ.
+priv fn distance(wanted: Shape, found: Shape) -> Option<u64> {
+    if wanted.lengths[HOUR] > 0 && wanted.half_day != found.half_day { return .None }
+    let total: u64 = 0
+    for field in 0..FIELDS {
+        let a = wanted.lengths[field]
+        let b = found.lengths[field]
+        if (a == 0) != (b == 0) { return .None }
+        if a == 0 { continue }
+        if field == ZONE && is_offset_zone(a.to_u64()) != is_offset_zone(b.to_u64()) { return .None }
+        total += (if a > b { a - b } else { b - a }).to_u64()
+        if is_text(field, a.to_u64()) != is_text(field, b.to_u64()) { total += 10 }
+    }
+    .Some(total)
+}
+
+/// The closest pattern with exactly the wanted fields, widths adjusted.
+priv fn best_match(data: Locale, wanted: Shape) -> Option<str> {
+    let best = std.u64.MAX
+    let chosen = ""
+    let chosen_shape = empty_shape()
+    for entry in data.skeletons {
+        let cut = entry.find("=") ?? 0
+        let key = shape_of(entry[..cut])
+        if key.1 || names_period(entry[..cut]) { continue }
+        if distance(wanted, key.0) is .Some(far) && far < best {
+            best = far
+            chosen = entry[cut + 1..].clone()
+            chosen_shape = key.0
+        }
+    }
+    // The four date and time styles are candidates too.
+    for i in 0..8 {
+        let own = shape_of(data.patterns[i])
+        if own.1 { continue }
+        if distance(wanted, own.0) is .Some(far) && far < best {
+            best = far
+            chosen = data.patterns[i].clone()
+            chosen_shape = own.0
+        }
+    }
+    if best == std.u64.MAX { return .None }
+    .Some(adjust(chosen, chosen_shape, wanted))
+}
+
+/// Widens or narrows the fields whose requested length differs from the
+/// skeleton's, leaving a number a number and a name a name.
+priv fn adjust(pattern: str, found: Shape, wanted: Shape) -> str {
+    let list = tokens(pattern)
+    for i in 0..list.len() {
+        let letter = list[i].letter
+        if letter == 0 { continue }
+        let field = field_of(letter)
+        if field == OTHER { continue }
+        let length = wanted.lengths[field].to_u64()
+        if length == 0 { continue }
+        if field == ZONE {
+            list[i] = zone_token(length)
+            continue
+        }
+        if length == found.lengths[field].to_u64() { continue }
+        if is_text(field, length) != is_text(field, list[i].length) { continue }
+        // Minutes and seconds keep two digits.
+        if (field == MINUTE || field == SECOND) && length < list[i].length { continue }
+        list[i].length = length
+    }
+    join_tokens(list)
+}
+
+/// Zone styles are told apart in a shape by these lengths.
+priv fn zone_length(style: hemoglot.ZoneStyle) -> u64 {
+    match style {
+        .Short => 1,
+        .Long => 4,
+        .ShortOffset => 11,
+        .LongOffset => 14,
+        .ShortGeneric => 21,
+        .LongGeneric => 24,
+    }
+}
+
+priv fn zone_token(length: u64) -> Token {
+    let letter: u8 = if length >= 20 { 'v' } else if length >= 10 { 'O' } else { 'z' }
+    let count = length % 10
+    Token { letter, length: if count >= 4 { 4 } else { 1 }, text: "" }
+}
+
+/// A pattern for fields that are all of the date or all of the time.
+priv fn part_pattern(data: Locale, wanted: Shape) -> str {
+    if best_match(data, wanted) is .Some(found) { return found.clone() }
+    // Match without one field and write that one after the rest.
+    for field in [ZONE, WEEKDAY, ERA, DAY, MONTH] {
+        if wanted.lengths[field] == 0 { continue }
+        let rest = wanted
+        rest.lengths[field] = 0
+        if best_match(data, rest) is .Some(found) {
+            // `{0}` is the pattern so far and `{1}` the appended field.
+            let shell: str = if field == ZONE { data.patterns[18].clone() } else { "{0} {1}" }
+            return glue(shell, single(wanted, field), found)
+        }
+    }
+    let out: Vec<str> = []
+    for field in 0..FIELDS {
+        if wanted.lengths[field] > 0 { out.push(single(wanted, field)) }
+    }
+    std.text.join(out, " ")
+}
+
+/// The pattern text of one field on its own.
+priv fn single(wanted: Shape, field: u64) -> str {
+    if field == ZONE {
+        let list: Vec<Token> = [zone_token(wanted.lengths[ZONE].to_u64())]
+        return join_tokens(list)
+    }
+    let letter: str = if field == HOUR && !wanted.half_day { "H" } else { LETTERS[field].clone() }
+    std.text.repeat(letter, wanted.lengths[field].to_u64())
+}
+
+priv fn length_index(length: hemoglot.FormatLength) -> u64 {
+    match length {
+        .Full => 0,
+        .Long => 1,
+        .Medium => 2,
+        .Short => 3,
+    }
+}
+
+/// The hour letter the locale prefers, from its short time pattern.
+priv fn preferred_hour(data: Locale) -> u8 {
+    for token in tokens(data.patterns[7]) {
+        if token.letter != 0 && field_of(token.letter) == HOUR { return token.letter }
+    }
+    'H'
+}
+
+priv fn is_half_day(letter: u8) -> bool {
+    letter == 'h' || letter == 'K'
+}
+
+/// Writes every hour with the locale's letter for the wanted clock.
+priv fn set_hour_letter(data: Locale, pattern: str, half_day: bool) -> str {
+    let preferred = preferred_hour(data)
+    let letter: u8 = if is_half_day(preferred) == half_day { preferred } else if half_day { 'h' } else { 'H' }
+    let list = tokens(pattern)
+    for i in 0..list.len() {
+        if list[i].letter != 0 && field_of(list[i].letter) == HOUR { list[i].letter = letter }
+    }
+    join_tokens(list)
+}
+
+priv fn glue(shell: str, date: str, time: str) -> str {
+    shell.replace("{0}", "\u{1}").replace("{1}", date).replace("\u{1}", time)
+}
+
+priv fn style_pattern(data: Locale, value: hemoglot.DateTime) -> str {
+    let options = value.options
+    let time = ""
+    if options.time_style is .Some(length) {
+        time = data.patterns[4 + length_index(length)].clone()
+        // A clock other than the style's needs a pattern of its own.
+        if options.hour12 is .Some(wanted) {
+            let shape = shape_of(time).0
+            if shape.lengths[HOUR] > 0 && shape.half_day != wanted {
+                shape.half_day = wanted
+                time = set_hour_letter(data, part_pattern(data, shape), wanted)
+            }
+        }
+    }
+    let .Some(date_length) = options.date_style else { return time }
+    let date: str = data.patterns[length_index(date_length)].clone()
+    if options.time_style is .None { return date }
+    glue(data.patterns[12 + length_index(date_length)], date, time)
+}
+
+priv fn numeric_length(style: Option<hemoglot.FieldStyle>) -> u64 {
+    if style is .Some(found) {
+        return match found {
+            .Numeric => 1,
+            .TwoDigit => 2,
+            .Short => 3,
+            .Long => 4,
+            .Narrow => 5,
+        }
+    }
+    0
+}
+
+/// Weekdays and eras are names, abbreviated at three letters.
+priv fn name_length(style: Option<hemoglot.FieldStyle>) -> u64 {
+    numeric_length(style)
+}
+
+priv fn fields_pattern(data: Locale, value: hemoglot.DateTime) -> str {
+    let options = value.options
+    let date = empty_shape()
+    let time = empty_shape()
+    date.lengths[ERA] = name_length(options.era).to_u8()
+    date.lengths[YEAR] = numeric_length(options.year).to_u8()
+    date.lengths[MONTH] = numeric_length(options.month).to_u8()
+    date.lengths[WEEKDAY] = name_length(options.weekday).to_u8()
+    date.lengths[DAY] = numeric_length(options.day).to_u8()
+    time.lengths[HOUR] = numeric_length(options.hour).to_u8()
+    time.lengths[MINUTE] = numeric_length(options.minute).to_u8()
+    time.lengths[SECOND] = numeric_length(options.second).to_u8()
+    time.half_day = options.hour12 ?? is_half_day(preferred_hour(data))
+
+    let has_time = options.hour is .Some(_) || options.minute is .Some(_) || options.second is .Some(_) || options.fraction_digits is .Some(_)
+    let has_date = options.year is .Some(_) || options.month is .Some(_) || options.day is .Some(_) || options.weekday is .Some(_)
+    if !has_date && !has_time {
+        date.lengths[YEAR] = 1
+        date.lengths[MONTH] = 1
+        date.lengths[DAY] = 1
+        has_date = true
+    }
+    has_date = has_date || options.era is .Some(_)
+
+    let zone: u64 = 0
+    if options.zone_name is .Some(style) && value.zone is .Some(_) { zone = zone_length(style) }
+    if has_time { time.lengths[ZONE] = zone.to_u8() }
+
+    let time_part = ""
+    if has_time && (options.hour is .Some(_) || options.minute is .Some(_) || options.second is .Some(_)) {
+        time_part = set_hour_letter(data, part_pattern(data, time), time.half_day)
+    }
+    if options.fraction_digits is .Some(digits) {
+        time_part = add_fraction(data, time_part, digits.to_u64())
+    }
+    if !has_date {
+        return time_part
+    }
+    let date_part = part_pattern(data, date)
+    if !has_time {
+        if zone == 0 { return date_part }
+        return glue(data.patterns[15], date_part, single_zone(zone))
+    }
+    // The joining pattern follows how long the date is written.
+    let month = date.lengths[MONTH]
+    let length: u64 = if month >= 4 && date.lengths[WEEKDAY] > 0 {
+        0
+    } else if month >= 4 {
+        1
+    } else if month == 3 {
+        2
+    } else {
+        3
+    }
+    glue(data.patterns[12 + length], date_part, time_part)
+}
+
+priv fn single_zone(length: u64) -> str {
+    let list: Vec<Token> = [zone_token(length)]
+    join_tokens(list)
+}
+
+/// Puts fractions of a second after the seconds.
+priv fn add_fraction(data: Locale, pattern: str, digits: u64) -> str {
+    let list: Vec<Token> = []
+    let added = false
+    for token in tokens(pattern) {
+        let seconds = token.letter == 's'
+        list.push(token.clone())
+        if seconds {
+            list.push(Token { letter: 0, length: 0, text: hemoglot.decimal_separator(data.tag) })
+            list.push(Token { letter: 'S', length: digits, text: "" })
+            added = true
+        }
+    }
+    if !added { list.push(Token { letter: 'S', length: digits, text: "" }) }
+    join_tokens(list)
+}
+
+priv fn choose_pattern(data: Locale, value: hemoglot.DateTime) -> str {
+    if value.options.date_style is .Some(_) || value.options.time_style is .Some(_) {
+        style_pattern(data, value)
+    } else {
+        fields_pattern(data, value)
+    }
+}

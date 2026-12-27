@@ -1,0 +1,6 @@
+Package {
+    name: "greet"
+    entry: "greet.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "hemoglot" }, Dep { name: "hemoglot_dates" }, Dep { name: "hemoglot_zones" }]
+}

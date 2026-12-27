@@ -1,0 +1,61 @@
+// Expected strings are what `Intl.NumberFormat` prints for the same locale.
+namespace hemoglot
+
+priv fn formatted(locale: str, amount: Value, options: str) -> str {
+    let bundle = Bundle.new(locale)
+    bundle.set_isolating(false)
+    assert bundle.add_resource(parse("m = { NUMBER($$n$options) }")).is_empty()
+    let args: Map<str, Value> = Map.new()
+    args.insert("n", amount.clone())
+    let errors: Vec<Error> = []
+    let text = bundle.format("m", args, mut errors)
+    assert errors.is_empty()
+    text
+}
+
+test "separators follow the locale" {
+    let n = Value.float(1234567.891)
+    assert formatted("en-US", n, "") == "1,234,567.891"
+    assert formatted("de", n, "") == "1.234.567,891"
+    assert formatted("de-CH", n, "") == "1'234'567.891"
+    assert formatted("fr", n, "") == "1\u{202F}234\u{202F}567,891"
+    assert formatted("en-IN", n, "") == "12,34,567.891"
+    assert formatted("tlh", n, "") == "1,234,567.891"
+}
+
+test "some locales group later" {
+    assert formatted("es", Value.int(1000), "") == "1000"
+    assert formatted("es", Value.int(10000), "") == "10.000"
+    assert formatted("es-MX", Value.int(10000), "") == "10,000"
+    assert formatted("en", Value.int(1000), "") == "1,000"
+    assert formatted("en", Value.int(999), "") == "999"
+    assert formatted("en", Value.int(1000), ", useGrouping: \"false\"") == "1000"
+}
+
+test "locales write their own digits and signs" {
+    assert formatted("ar-EG", Value.float(-1234.5), "") == "\u{061C}-١٬٢٣٤٫٥"
+    assert formatted("fa", Value.int(12), "") == "۱۲"
+    assert formatted("bn", Value.int(1234567), "") == "১২,৩৪,৫৬৭"
+    assert formatted("fi", Value.int(-5), "") == "−5"
+}
+
+test "values that are not finite" {
+    let zero: f64 = 0.0
+    assert formatted("en", Value.float(1.0 / zero), "") == "∞"
+    assert formatted("en", Value.float(-1.0 / zero), "") == "-∞"
+    assert formatted("en", Value.float(zero / zero), "") == "NaN"
+}
+
+test "significant digits override decimals" {
+    assert formatted("en", Value.float(1234.5678), ", maximumSignificantDigits: 2") == "1,200"
+    assert formatted("en", Value.float(0.00123456), ", maximumSignificantDigits: 3") == "0.00123"
+    assert formatted("en", Value.float(99.96), ", maximumSignificantDigits: 3") == "100"
+    assert formatted("en", Value.int(5), ", minimumSignificantDigits: 3") == "5.00"
+    assert formatted("en", Value.int(0), ", minimumSignificantDigits: 3") == "0.00"
+    assert formatted("en", Value.float(0.5), ", minimumSignificantDigits: 3, maximumFractionDigits: 0") == "0.500"
+    assert formatted("en", Value.float(9.999), ", minimumSignificantDigits: 3, maximumSignificantDigits: 3") == "10.0"
+}
+
+test "padding is grouped with the rest" {
+    assert formatted("en", Value.int(5), ", minimumIntegerDigits: 5") == "00,005"
+}

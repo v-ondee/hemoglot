@@ -1,0 +1,76 @@
+// Writes a date the way `Intl.DateTimeFormat` does with CLDR's Gregorian data.
+namespace hemoglot_dates
+
+/// Finds a zone's name in a locale, for the `timeZoneName` styles that use one.
+/// `hemoglot_zones` provides one.
+@derive(Copy)
+priv struct ZoneNames {
+    find: fn(str, hemoglot.Zone, hemoglot.ZoneStyle) -> Option<str>
+}
+
+/// Makes `b` write dates in its locale. Zones show as offsets such as `GMT+1`.
+pub fn install(mut b: hemoglot.Bundle) {
+    b.set_date_formatter(format)
+}
+
+pub fn format(locale: str, value: hemoglot.DateTime) -> str {
+    format_with(locale, value, no_name)
+}
+
+priv fn no_name(locale: str, zone: hemoglot.Zone, style: hemoglot.ZoneStyle) -> Option<str> {
+    .None
+}
+
+/// Like `format`, asking `zone_name` for names before falling back to offsets.
+pub fn format_with(locale: str, value: hemoglot.DateTime, zone_name: fn(str, hemoglot.Zone, hemoglot.ZoneStyle) -> Option<str>) -> str {
+    let data = load(locale)
+    let pattern = choose_pattern(data, value)
+    render(data, value, ZoneNames { find: zone_name }, pattern)
+}
+
+/// The tag CLDR files a locale under. Chinese as written in Taiwan, Hong Kong
+/// and Macao is Traditional, which CLDR marks with a script subtag.
+pub fn lookup_tag(locale: str) -> str {
+    let tag = hemoglot.normalized_tag(locale)
+    for area in ["tw", "hk", "mo"] {
+        if tag == "zh-$area" { return "zh-hant-$area" }
+    }
+    tag
+}
+
+/// One locale's names and patterns.
+priv struct Locale {
+    tag: str
+    /// Format then stand-alone; abbreviated, wide, narrow.
+    months: Vec<str>
+    /// Format then stand-alone; abbreviated, wide, narrow, short.
+    days: Vec<str>
+    /// AM/PM and eras (abbreviated, wide, narrow), then any day parts by hour.
+    markers: Vec<str>
+    /// Date, time, date-time, "at" date-time by length; offset format, hour
+    /// format and appended zone.
+    patterns: Vec<str>
+    /// `skeleton=pattern`.
+    skeletons: Vec<str>
+}
+
+priv fn row_of(locale: str) -> [u64; 5] {
+    let tag = lookup_tag(locale)
+    while !tag.is_empty() {
+        if locale_row(tag) is .Some(row) { return row }
+        tag = hemoglot.parent_tag(tag)
+    }
+    root_row()
+}
+
+priv fn load(locale: str) -> Locale {
+    let row = row_of(locale)
+    Locale {
+        tag: locale.clone(),
+        months: block(row[0]).split("\u{1F}"),
+        days: block(row[1]).split("\u{1F}"),
+        markers: block(row[2]).split("\u{1F}"),
+        patterns: block(row[3]).split("\u{1F}"),
+        skeletons: block(row[4]).split("\u{1F}"),
+    }
+}

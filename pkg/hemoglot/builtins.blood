@@ -1,0 +1,143 @@
+namespace hemoglot
+
+/// `NUMBER($n, ...)`: the number with the given options over its own.
+priv fn number_builtin(call: Args) -> Result<Value, FunctionError> {
+    if call.positional.len() > 0 && call.positional[0] is .Number(n) {
+        let options = n.options
+        if digit_option(call.named, "minimumIntegerDigits") is .Some(count) {
+            options.minimum_integer_digits = .Some(count)
+        }
+        if digit_option(call.named, "minimumFractionDigits") is .Some(count) {
+            options.minimum_fraction_digits = .Some(count)
+        }
+        if digit_option(call.named, "maximumFractionDigits") is .Some(count) {
+            options.maximum_fraction_digits = .Some(count)
+        }
+        if digit_option(call.named, "minimumSignificantDigits") is .Some(count) {
+            options.minimum_significant_digits = .Some(count)
+        }
+        if digit_option(call.named, "maximumSignificantDigits") is .Some(count) {
+            options.maximum_significant_digits = .Some(count)
+        }
+        if call.named.get_view("useGrouping") is .Some(wanted) && wanted is .Str(text) {
+            options.no_grouping = text == "false"
+        }
+        if call.named.get_view("type") is .Some(kind) && kind is .Str(text) {
+            options.ordinal = text == "ordinal"
+        }
+        return .Ok(.Number(Number { amount: n.amount, options }))
+    }
+    .Err(FunctionError { message: "NUMBER takes a number" })
+}
+
+priv fn digit_option(named: Map<str, Value>, name: str) -> Option<u8> {
+    if named.get_view(name) is .Some(found) && found is .Number(n) {
+        if n.amount is .Int(count) && count >= 0 { return .Some(std.num.min(count, 100).to_u8()) }
+    }
+    .None
+}
+
+/// `DATETIME($d, ...)`: the date with the given options over its own.
+priv fn datetime_builtin(call: Args) -> Result<Value, FunctionError> {
+    if call.positional.len() > 0 && call.positional[0] is .DateTime(value) {
+        let zone: Option<Zone> = if value.zone is .Some(found) {
+            .Some(Zone { offset_minutes: found.offset_minutes, id: found.id.clone(), daylight: found.daylight })
+        } else {
+            .None
+        }
+        let options = merge_date_options(value.options, call.named)
+        return .Ok(.DateTime(DateTime { at: value.at, zone, options }))
+    }
+    .Err(FunctionError { message: "DATETIME takes a date" })
+}
+
+/// A call that sets styles drops the value's fields, and one that sets fields
+/// drops its styles. Unknown values are ignored. `timeZone` is not read: the
+/// app chooses the zone when it builds the value.
+priv fn merge_date_options(base: DateTimeOptions, named: Map<str, Value>) -> DateTimeOptions {
+    let options = base
+    let date_style = format_length(named, "dateStyle")
+    let time_style = format_length(named, "timeStyle")
+    let weekday = text_style(named, "weekday")
+    let era = text_style(named, "era")
+    let year = numeric_style(named, "year")
+    let month = month_style(named)
+    let day = numeric_style(named, "day")
+    let hour = numeric_style(named, "hour")
+    let minute = numeric_style(named, "minute")
+    let second = numeric_style(named, "second")
+    let fields = weekday is .Some(_) || era is .Some(_) || year is .Some(_) || month is .Some(_) || day is .Some(_) || hour is .Some(_) || minute is .Some(_) || second is .Some(_)
+
+    if date_style is .Some(_) || time_style is .Some(_) {
+        options = DateTimeOptions { hour12: base.hour12, zone_name: base.zone_name, ..DateTimeOptions.default() }
+        options.date_style = if date_style is .Some(found) { .Some(found) } else { base.date_style }
+        options.time_style = if time_style is .Some(found) { .Some(found) } else { base.time_style }
+    } else if fields {
+        options.date_style = .None
+        options.time_style = .None
+    }
+    if weekday is .Some(found) { options.weekday = .Some(found) }
+    if era is .Some(found) { options.era = .Some(found) }
+    if year is .Some(found) { options.year = .Some(found) }
+    if month is .Some(found) { options.month = .Some(found) }
+    if day is .Some(found) { options.day = .Some(found) }
+    if hour is .Some(found) { options.hour = .Some(found) }
+    if minute is .Some(found) { options.minute = .Some(found) }
+    if second is .Some(found) { options.second = .Some(found) }
+    if digit_option(named, "fractionalSecondDigits") is .Some(digits) && digits >= 1 && digits <= 3 {
+        options.fraction_digits = .Some(digits)
+    }
+    if text_option(named, "hour12") == "true" { options.hour12 = .Some(true) }
+    if text_option(named, "hour12") == "false" { options.hour12 = .Some(false) }
+    if zone_style(named) is .Some(found) { options.zone_name = .Some(found) }
+    options
+}
+
+priv fn text_option(named: Map<str, Value>, name: str) -> str {
+    if named.get_view(name) is .Some(found) && found is .Str(text) { return text.clone() }
+    ""
+}
+
+priv fn format_length(named: Map<str, Value>, name: str) -> Option<FormatLength> {
+    match text_option(named, name) {
+        "full" => .Some(.Full),
+        "long" => .Some(.Long),
+        "medium" => .Some(.Medium),
+        "short" => .Some(.Short),
+        _ => .None,
+    }
+}
+
+priv fn text_style(named: Map<str, Value>, name: str) -> Option<FieldStyle> {
+    match text_option(named, name) {
+        "narrow" => .Some(.Narrow),
+        "short" => .Some(.Short),
+        "long" => .Some(.Long),
+        _ => .None,
+    }
+}
+
+priv fn numeric_style(named: Map<str, Value>, name: str) -> Option<FieldStyle> {
+    match text_option(named, name) {
+        "numeric" => .Some(.Numeric),
+        "2-digit" => .Some(.TwoDigit),
+        _ => .None,
+    }
+}
+
+priv fn month_style(named: Map<str, Value>) -> Option<FieldStyle> {
+    if numeric_style(named, "month") is .Some(found) { return .Some(found) }
+    text_style(named, "month")
+}
+
+priv fn zone_style(named: Map<str, Value>) -> Option<ZoneStyle> {
+    match text_option(named, "timeZoneName") {
+        "short" => .Some(.Short),
+        "long" => .Some(.Long),
+        "shortOffset" => .Some(.ShortOffset),
+        "longOffset" => .Some(.LongOffset),
+        "shortGeneric" => .Some(.ShortGeneric),
+        "longGeneric" => .Some(.LongGeneric),
+        _ => .None,
+    }
+}

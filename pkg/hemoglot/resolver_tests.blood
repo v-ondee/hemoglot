@@ -1,0 +1,228 @@
+// Expected outputs follow fluent.js `fluent-bundle/test` except where
+// docs/spec/resolution.md picks fluent-rs.
+namespace hemoglot
+
+/// A result and the kinds of error it came with.
+priv struct Shown {
+    text: str
+    kinds: Vec<ErrorKind>
+}
+
+priv fn bundle_of(ftl: str) -> Bundle {
+    let b = Bundle.new("en-US")
+    b.set_isolating(false)
+    let errors = b.add_resource(parse(ftl))
+    assert errors.is_empty()
+    b
+}
+
+priv fn show_with(b: Bundle, id: str, args: Map<str, Value>) -> Shown {
+    let errors: Vec<Error> = []
+    let text = b.format(id, args, mut errors)
+    let kinds: Vec<ErrorKind> = []
+    for error in errors {
+        kinds.push(error.kind)
+    }
+    Shown { text, kinds }
+}
+
+priv fn one(name: str, value: Value) -> Map<str, Value> {
+    let args: Map<str, Value> = Map.new()
+    args.insert(name.clone(), value.clone())
+    args
+}
+
+priv fn none() -> Map<str, Value> {
+    Map.new()
+}
+
+/// Formats message `m` and requires that nothing went wrong.
+priv fn clean(ftl: str, args: Map<str, Value>) -> str {
+    let shown = show_with(bundle_of(ftl), "m", args)
+    assert shown.kinds.is_empty()
+    shown.text.clone()
+}
+
+/// Formats message `m` and requires exactly one error.
+priv fn broken(ftl: str, kind: ErrorKind) -> str {
+    let shown = show_with(bundle_of(ftl), "m", none())
+    assert shown.kinds.len() == 1 && shown.kinds[0] == kind
+    shown.text.clone()
+}
+
+test "text, variables and references" {
+    assert clean("m = Plain", none()) == "Plain"
+    assert clean(r"m = Hello, { $name }!", one("name", .Str("Ada"))) == "Hello, Ada!"
+    assert clean("m = { other } and { other.title }\nother = O\n  .title = T", none()) == "O and T"
+    assert clean("m = About { -brand }\n-brand = Amaya", none()) == "About Amaya"
+}
+
+test "each failure shows a fallback and records an error" {
+    assert broken(r"m = { $x }", .UnknownVariable) == r"{$x}"
+    assert broken("m = { nope }", .UnknownMessage) == "{nope}"
+    assert broken("m = { nope.a }", .UnknownMessage) == "{nope.a}"
+    assert broken("m = { o.a }\no = O", .UnknownAttribute) == "{o.a}"
+    assert broken("m = { o } Bar\no =\n  .a = A", .NoValue) == "{o} Bar"
+    assert broken("m = { -nope }", .UnknownTerm) == "{-nope}"
+    assert broken("m = { NOPE() }", .UnknownFunction) == "{NOPE()}"
+    assert broken(r#"m = { NUMBER("x") }"#, .FunctionFailed) == "{NUMBER()}"
+    assert broken(r"m = { NUMBER($x) }", .UnknownVariable) == r"{NUMBER($x)}"
+}
+
+test "cycles stop where they close" {
+    assert broken("m = { m }", .Cyclic) == "{???}"
+    assert broken("m = { o }\no = { m }", .Cyclic) == "{???}"
+    assert broken("m = { -a }\n-a = { -b.x ->\n  *[k] Foo\n }\n-b = B\n  .x = { -a }", .Cyclic) == "Foo"
+    // Using a message twice side by side is not a cycle.
+    assert clean("m = { o }{ o }\no = x", none()) == "xx"
+}
+
+test "expanding too much abandons the call" {
+    let ftl = "a = x\nb = {a}{a}{a}{a}{a}{a}{a}{a}{a}{a}\nc = {b}{b}{b}{b}{b}{b}{b}{b}{b}{b}\nm = {c}{c}{c}{c}{c}{c}{c}{c}{c}{c}"
+    assert broken(ftl, .TooManyPlaceables) == "{???}"
+}
+
+test "term arguments are the only variables a term sees" {
+    let ftl = r#"
+-thing = { $case ->
+   *[plain] thing
+    [upper] Thing
+  }
+m = { -thing } { -thing(case: "upper") }
+"#
+    assert clean(ftl, one("case", .Str("upper"))) == "thing Thing"
+    // A missing parameter is silent; the caller's variables stay hidden.
+    assert clean("m = { -t }\n-t = { $$x }", one("x", .Str("hidden"))) == "{$$x}"
+    // Messages referenced by a term read the term's arguments.
+    assert clean("m = { -t(x: 1) }\n-t = { o }\no = { $$x }", none()) == "1"
+    // A nested term does not clear the outer term's arguments.
+    assert clean("m = { -a(x: 1) }\n-a = { -b }{ $$x }\n-b = b", none()) == "b1"
+}
+
+test "select matches strings, numbers, then plural categories" {
+    let ftl = "m = { $$n ->\n  [0] zero\n  [one] single\n *[other] many\n }"
+    assert clean(ftl, one("n", Value.int(0))) == "zero"
+    assert clean(ftl, one("n", Value.int(1))) == "single"
+    assert clean(ftl, one("n", Value.float(1.0))) == "single"
+    assert clean(ftl, one("n", Value.int(-1))) == "single"
+    assert clean(ftl, one("n", Value.float(1.5))) == "many"
+    assert clean(ftl, one("n", .Str("one"))) == "single"
+    // A string never matches a number key.
+    assert clean(ftl, one("n", .Str("0"))) == "many"
+}
+
+test "plural categories follow the number as shown" {
+    let ftl = "m = { NUMBER($$n, minimumFractionDigits: 1) ->\n  [one] single\n *[other] many\n }"
+    assert clean(ftl, one("n", Value.int(1))) == "many"
+}
+
+test "english ordinals" {
+    let b = bundle_of("m = { NUMBER($$n, type: \"ordinal\") ->\n  [one] st\n  [two] nd\n  [few] rd\n *[other] th\n }")
+    let numbers: Vec<i64> = [1, 2, 3, 4, 11, 12, 13, 21, 102, 113]
+    let seen: Vec<str> = []
+    for n in numbers {
+        seen.push(show_with(b, "m", one("n", Value.int(n))).text.clone())
+    }
+    assert std.text.join(seen, " ") == "st nd rd th th th th st nd th"
+}
+
+test "a failed selector takes the default" {
+    let shown = show_with(bundle_of("m = { $$n ->\n  [a] A\n *[b] B\n }"), "m", none())
+    assert shown.text == "B" && shown.kinds.len() == 1
+}
+
+priv fn shown_number(amount: Value, options: str) -> str {
+    clean("m = { NUMBER($$n$options) }", one("n", amount))
+}
+
+test "numbers round half away from zero" {
+    assert shown_number(Value.float(1.005), ", maximumFractionDigits: 2") == "1.01"
+    assert shown_number(Value.float(2.5), ", maximumFractionDigits: 0") == "3"
+    assert shown_number(Value.float(-2.5), ", maximumFractionDigits: 0") == "-3"
+    assert shown_number(Value.float(9.9999), "") == "10"
+    assert shown_number(Value.float(0.0005), "") == "0.001"
+    assert shown_number(Value.float(0.0000001), "") == "0"
+    assert shown_number(Value.float(12345.678), "") == "12,345.678"
+    assert shown_number(Value.float(1e21), "") == "1,000,000,000,000,000,000,000"
+    assert shown_number(Value.int(9223372036854775807), "") == "9,223,372,036,854,775,807"
+}
+
+test "digit options pad and are capped" {
+    assert shown_number(Value.int(5), ", minimumIntegerDigits: 3") == "005"
+    assert shown_number(Value.int(5), ", minimumFractionDigits: 2") == "5.00"
+    assert shown_number(Value.float(1.5), ", minimumFractionDigits: 4, maximumFractionDigits: 2") == "1.50"
+    assert shown_number(Value.int(1), ", minimumFractionDigits: 1000000000").len() == 102
+    assert clean("m = { 1.50 } { -3 } { NUMBER(2.50, maximumFractionDigits: 0) }", none()) == "1.50 -3 3"
+}
+
+test "string literals are unescaped" {
+    assert clean(r#"m = { "\u0041\U01F602 \" \\ {" }{ "\uD800" }"#, none()) == "A😂 \" \\ {\u{FFFD}"
+}
+
+test "isolation wraps values but not the translator's text" {
+    let b = Bundle.new("en")
+    assert b.add_resource(parse("o = Foo\nm = { o } { $$a } { \"s\" } { 1 }\nalone = { $$a }")).is_empty()
+    assert show_with(b, "m", one("a", .Str("x"))).text == "Foo \u{2068}x\u{2069} s \u{2068}1\u{2069}"
+    assert show_with(b, "alone", one("a", .Str("x"))).text == "x"
+}
+
+priv fn shout(text: str) -> str {
+    text.replace("a", "A")
+}
+
+test "a transform changes translated text only" {
+    let b = bundle_of("m = banana { $$v }")
+    b.set_transform(shout)
+    assert show_with(b, "m", one("v", .Str("papaya"))).text == "bAnAnA papaya"
+}
+
+priv fn platform(call: Args) -> Result<Value, FunctionError> {
+    .Ok(.Str("${call.locale}:${call.positional.len()}:${call.named.len()}"))
+}
+
+priv fn refuse(call: Args) -> Result<Value, FunctionError> {
+    .Err(FunctionError { message: "no" })
+}
+
+test "custom functions receive arguments and may refuse" {
+    let b = bundle_of("m = { PLATFORM(1, \"two\", k: 3) }\nbad = { REFUSE() }")
+    b.add_function("PLATFORM", platform)
+    b.add_function("REFUSE", refuse)
+    assert show_with(b, "m", none()).text == "en-US:2:1"
+    let shown = show_with(b, "bad", none())
+    assert shown.text == "{REFUSE()}" && shown.kinds[0] == ErrorKind.FunctionFailed
+}
+
+test "loading reports overrides and junk, and keeps the rest" {
+    let b = bundle_of("m = first\n-t = T")
+    let errors = b.add_resource(parse("m = second\n-t = U\n???\nn = N"))
+    assert errors.len() == 3
+    assert errors[0].kind == ErrorKind.Overriding && errors[0].name == "m"
+    assert errors[1].name == "-t"
+    assert errors[2].kind == ErrorKind.Parse && errors[2].annotation is .Some(_)
+    assert show_with(b, "m", none()).text == "first"
+    assert b.has_message("n") && !b.has_message("-t")
+    assert b.add_resource_overriding(parse("m = third")).is_empty()
+    assert show_with(b, "m", none()).text == "third"
+}
+
+test "attributes and missing messages at the top level" {
+    let b = bundle_of("m =\n  .title = T")
+    let errors: Vec<Error> = []
+    assert b.format_attribute("m", "title", none(), mut errors) == "T"
+    assert errors.is_empty()
+    assert b.format_attribute("m", "nope", none(), mut errors) == "{m.nope}"
+    assert b.format("m", none(), mut errors) == "{m}"
+    assert b.format("gone", none(), mut errors) == "{gone}"
+    assert errors.len() == 3
+}
+
+test "the example in spec/api.md" {
+    let bundle = hemoglot.Bundle.new("en-US")
+    let errors = bundle.add_resource(hemoglot.parse(r"hello = Hello, { $name }!"))
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("name", .Str("Ada"))
+    let text = bundle.format("hello", args, mut errors)
+    assert text == "Hello, \u{2068}Ada\u{2069}!"
+    assert errors.is_empty()
+}

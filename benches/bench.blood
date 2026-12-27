@@ -1,0 +1,284 @@
+// Run from the root:
+//
+//   blood bench benches
+namespace benches
+
+pub fn bench_parse_catalog_20(mut b: std.perf.Bencher) -> u64 {
+    let source = catalog(20)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_parse_catalog_200(mut b: std.perf.Bencher) -> u64 {
+    let source = catalog(200)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_parse_comments_100(mut b: std.perf.Bencher) -> u64 {
+    let source = comment_block(100)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_parse_comments_1000(mut b: std.perf.Bencher) -> u64 {
+    let source = comment_block(1000)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_parse_junk_100(mut b: std.perf.Bencher) -> u64 {
+    let source = broken(100)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_parse_junk_1000(mut b: std.perf.Bencher) -> u64 {
+    let source = broken(1000)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}
+
+pub fn bench_bundle_new(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.Bundle.new("pt-BR").locale().len())
+    }
+    total
+}
+
+pub fn bench_bundle_load_100(mut b: std.perf.Bencher) -> u64 {
+    let source = catalog(20)
+    let total: u64 = 0
+    while b.step() {
+        let fresh = hemoglot.Bundle.new("en")
+        total = total.wrapping_add(fresh.add_resource(hemoglot.parse(source)).len())
+    }
+    total
+}
+
+pub fn bench_format_plain(mut b: std.perf.Bencher) -> u64 {
+    let bundle = bundle("en")
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(bundle.format("plain-7", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_variable_term(mut b: std.perf.Bencher) -> u64 {
+    let bundle = bundle("en")
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(bundle.format("greet-7", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_plural_en(mut b: std.perf.Bencher) -> u64 {
+    let bundle = bundle("en")
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(bundle.format("unread-7", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_plural_ar(mut b: std.perf.Bencher) -> u64 {
+    let bundle = bundle("ar")
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(bundle.format("unread-7", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_missing(mut b: std.perf.Bencher) -> u64 {
+    let bundle = bundle("en")
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(bundle.format("nope", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_number_int(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("de")
+    let problems = bundle.add_resource(hemoglot.parse("n = { $$n }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("n", hemoglot.Value.int(1234567))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("n", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_format_number_float(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("de")
+    let problems = bundle.add_resource(hemoglot.parse("n = { $$n }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("n", hemoglot.Value.float(1234567.891))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("n", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_localization_fallback_3rd(mut b: std.perf.Bencher) -> u64 {
+    let bundles: Vec<hemoglot.Bundle> = []
+    bundles.push(hemoglot.Bundle.new("de"))
+    bundles.push(hemoglot.Bundle.new("fr"))
+    bundles.push(bundle("en"))
+    let l = hemoglot.Localization.new(move bundles)
+    let args = arguments()
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        errors.clear()
+        total = total.wrapping_add(l.format("greet-7", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_accepted_languages(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.accepted_languages("fr-CA, fr;q=0.8, en-US;q=0.6, en;q=0.4").len())
+    }
+    total
+}
+
+pub fn bench_negotiate_3(mut b: std.perf.Bencher) -> u64 {
+    let requested: Vec<str> = ["fr-CA", "en-US", "en"]
+    let available: Vec<str> = ["en", "de", "fr"]
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.negotiate(requested, available, .Filtering, .Some("en")).len())
+    }
+    total
+}
+
+pub fn bench_negotiate_50(mut b: std.perf.Bencher) -> u64 {
+    let requested: Vec<str> = ["fr-CA", "en-US", "en"]
+    let available: Vec<str> = ["en", "fr", "de", "es", "it", "ja", "ko", "pt-BR", "zh-Hans", "zh-Hant", "ru", "ar", "nl", "sv", "da", "fi", "nb", "pl", "cs", "hu", "el", "tr", "he", "hi", "th", "vi", "id", "ms", "uk", "ro", "bg", "hr", "sk", "sl", "lt", "lv", "et", "ca", "eu", "gl", "fa", "ur", "bn", "ta", "te", "mr", "sw", "af", "sr", "fr-CA"]
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.negotiate(requested, available, .Filtering, .Some("en")).len())
+    }
+    total
+}
+
+pub fn bench_dates_format_en(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("en")
+    hemoglot_dates.install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse("d = { DATETIME($$d, dateStyle: \"long\", timeStyle: \"full\") }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("d", hemoglot.Value.zoned(moment(), hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("d", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_dates_format_ja(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("ja")
+    hemoglot_dates.install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse("d = { DATETIME($$d, dateStyle: \"long\", timeStyle: \"full\") }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("d", hemoglot.Value.zoned(moment(), hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("d", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_zones_format_en(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("en")
+    hemoglot_zones.install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse("d = { DATETIME($$d, dateStyle: \"long\", timeStyle: \"full\") }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("d", hemoglot.Value.zoned(moment(), hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("d", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_zones_format_ja(mut b: std.perf.Bencher) -> u64 {
+    let bundle = hemoglot.Bundle.new("ja")
+    hemoglot_zones.install(mut bundle)
+    let problems = bundle.add_resource(hemoglot.parse("d = { DATETIME($$d, dateStyle: \"long\", timeStyle: \"full\") }"))
+    assert problems.is_empty()
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("d", hemoglot.Value.zoned(moment(), hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }))
+    let errors: Vec<hemoglot.Error> = []
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(bundle.format("d", args, mut errors).len())
+    }
+    total
+}
+
+pub fn bench_parse_comments_10000(mut b: std.perf.Bencher) -> u64 {
+    let source = comment_block(10000)
+    b.set_bytes_per_iter(source.len())
+    let total: u64 = 0
+    while b.step() {
+        total = total.wrapping_add(hemoglot.parse(source).body.len())
+    }
+    total
+}

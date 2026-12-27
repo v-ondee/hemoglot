@@ -1,0 +1,116 @@
+namespace hemoglot
+
+/// The error code of the first junk entry, or "" when everything parsed.
+priv fn first_code(source: str) -> str {
+    for item in parse(source).body {
+        if item is .Junk(broken) { return broken.annotations[0].code.clone() }
+    }
+    ""
+}
+
+test "syntax errors carry upstream codes" {
+    assert first_code("  indented = x\n") == "E0002"
+    assert first_code("key value\n") == "E0003"
+    assert first_code("key = { $$x\n") == "E0003"
+    assert first_code("key = { $1 }\n") == "E0004"
+    assert first_code("key =\n") == "E0005"
+    assert first_code("-term =\n") == "E0006"
+    assert first_code("key = { $$x ->\n   [one] x\n }\n") == "E0010"
+    assert first_code("key = { $$x ->\n }\n") == "E0011"
+    assert first_code("key = { $$x ->\n  *[one]\n }\n") == "E0012"
+    assert first_code("key = { $$x ->\n  *[!] x\n }\n") == "E0013"
+    assert first_code("key = { F(a: $$x) }\n") == "E0014"
+    assert first_code("key = { $$x ->\n  *[a] x\n  *[b] y\n }\n") == "E0015"
+    assert first_code("key = { \"open }\n") == "E0020"
+    assert first_code("key = { \"\\x\" }\n") == "E0025"
+    assert first_code("key = { \"\\u12\" }\n") == "E0026"
+    assert first_code("key = a } b\n") == "E0027"
+    assert first_code("key = { }\n") == "E0028"
+}
+
+test "validation errors win over the syntax errors that follow them" {
+    assert first_code("key = { fun() }\n") == "E0008"
+    assert first_code("key = { msg ->\n  *[a] x\n }\n") == "E0016"
+    assert first_code("key = { -term ->\n  *[a] x\n }\n") == "E0017"
+    assert first_code("key = { msg.attr ->\n  *[a] x\n }\n") == "E0018"
+    assert first_code("key = { -term.attr }\n") == "E0019"
+    assert first_code("key = { { -term.attr } }\n") == "E0019"
+    assert first_code("key = { F(a: 1, $$x) }\n") == "E0021"
+    assert first_code("key = { F(a: 1, a: 2) }\n") == "E0022"
+    assert first_code("key = { {1} ->\n  *[a] x\n }\n") == "E0029"
+}
+
+test "a broken continuation line is junk after a good message" {
+    let body = parse("key = value\n {oops\nnext = fine\n").body
+    assert body.len() == 3
+    assert body[0] is .Message(_)
+    assert body[2] is .Message(_)
+    let .Junk(broken) = body[1] else {
+        assert false
+        return
+    }
+    assert broken.content == " {oops\n"
+    assert broken.annotations[0].code == "E0003"
+}
+
+test "annotations say where" {
+    let source = "a = 1\nkey value\n"
+    let body = parse(source).body
+    let .Junk(broken) = body[1] else {
+        assert false
+        return
+    }
+    assert line_column(source, broken.annotations[0].offset) == Position { line: 1, column: 4 }
+    assert broken.annotations[0].message == "Expected token: \"=\""
+}
+
+test "multibyte text and CRLF survive dedenting" {
+    let body = parse("k =\r\n    Привет\r\n      мир 🌍\r\n").body
+    let .Message(found) = body[0] else {
+        assert false
+        return
+    }
+    let .Some(value) = found.value else {
+        assert false
+        return
+    }
+    let .Text(text) = value.elements[0] else {
+        assert false
+        return
+    }
+    assert text == "Привет\n  мир 🌍"
+}
+
+test "nesting is limited, not a crash" {
+    let ok = "${std.text.repeat("{", MAX_NESTING)}1${std.text.repeat("}", MAX_NESTING)}"
+    assert first_code("k = ${ok}\n") == ""
+    let deep = "${std.text.repeat("{", MAX_NESTING + 1)}1${std.text.repeat("}", MAX_NESTING + 1)}"
+    assert first_code("k = $deep\n") == "E0001"
+    assert first_code("k = ${std.text.repeat("{", 100_000)}\n") == "E0001"
+    assert first_code("k = {${std.text.repeat("F(", 100_000)}\n") == "E0001"
+}
+
+// Both inputs take exponential time in a parser that rescans after a missing
+// "->" or "," instead of reusing what it read.
+@timeout(ms: 5000)
+test "deep nesting parses in linear time" {
+    let open = std.text.repeat("{F(", 45)
+    let close = std.text.repeat(")}", 45)
+    assert first_code("k = ${open}1$close\n") == ""
+    assert first_code("k = ${open}1\n") == "E0003"
+}
+
+test "random input neither traps nor loses the next message" (seed: u64) {
+    let alphabet = ["a", "B", "1", " ", " ", "\n", "\r", "\t", "{", "}", "[", "]", "*", ".", "-", ">", "$", "(", ")", ":", ",", "=", "#", "\"", "\\", "é", "🌍"]
+    let state = seed
+    for round in 0..500 {
+        let source = ""
+        for i in 0..60 {
+            state = (state * 1103515245 + 12345) % 2147483648
+            source.push(alphabet[(state >> 16) % alphabet.len()])
+        }
+        source.push("\nlast = ok\n")
+        let body = parse(source).body
+        assert body.len() > 0 && body[body.len() - 1] is .Message(_)
+    }
+}

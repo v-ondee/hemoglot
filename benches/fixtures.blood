@@ -1,0 +1,56 @@
+// Inputs shared by the benchmarks. Everything here is built in untimed setup.
+namespace benches
+
+/// One of each common shape: text, variable, select, term and attribute.
+priv fn catalog(copies: u64) -> str {
+    let out = ""
+    for i in 0..copies {
+        out.push("-brand-$i = Hemoglot\n")
+        out.push("# A plain message.\nplain-$i = Save the changes you made to this document\n")
+        out.push("greet-$i = Welcome back, { $$name }, to { -brand-$i }!\n")
+        out.push("unread-$i = { $$count ->\n    [one] You have { $$count } unread message.\n   *[other] You have { $$count } unread messages.\n}\n")
+        out.push("login-$i =\n    .title = Sign in\n    .label = Email address\n\n")
+    }
+    out
+}
+
+/// `lines` comment lines in a row.
+priv fn comment_block(lines: u64) -> str {
+    let out = ""
+    for _ in 0..lines {
+        out.push("# A translator's note about the message below.\n")
+    }
+    out.push("hello = Hello\n")
+    out
+}
+
+/// Lines that are not entries, each reported as junk.
+priv fn broken(lines: u64) -> str {
+    let out = ""
+    for i in 0..lines {
+        out.push("broken-$i = { $$ }\n")
+    }
+    out
+}
+
+priv fn bundle(locale: str) -> hemoglot.Bundle {
+    let b = hemoglot.Bundle.new(locale)
+    let problems = b.add_resource(hemoglot.parse(catalog(20)))
+    assert problems.is_empty()
+    b
+}
+
+priv fn arguments() -> Map<str, hemoglot.Value> {
+    let args: Map<str, hemoglot.Value> = Map.new()
+    args.insert("name", .Str("Ada"))
+    args.insert("count", hemoglot.Value.int(3))
+    args
+}
+
+priv fn moment() -> std.time.DateTime {
+    let .Ok(at) = try std.time.parse_rfc3339("2026-03-05T14:07:00Z") else {
+        assert false
+        return moment()
+    }
+    std.time.utc(at)
+}

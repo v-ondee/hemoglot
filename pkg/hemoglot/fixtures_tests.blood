@@ -1,0 +1,259 @@
+// Conformance with docs/spec/upstream/fixtures: our AST, written in upstream's JSON
+// shape, must equal the expected AST.
+namespace hemoglot
+
+priv const FIXTURES: str = "docs/spec/upstream/fixtures"
+
+test "upstream parser fixtures" {
+    provide { std.sys.Host } {
+        let checked: u64 = 0
+        let failed: Vec<str> = []
+        for item in std.sys.Fs.list(FIXTURES)? {
+            if !item.name.ends_with(".ftl") { continue }
+            let stem: str = item.name[..item.name.len() - 4].clone()
+            let source = std.sys.Fs.read_text("$FIXTURES/$stem.ftl")?
+            let expected = std.json.Value.parse(std.sys.Fs.read_text("$FIXTURES/$stem.json")?)?
+            let actual = std.json.Value.parse(resource_json(parse(source)))?
+            if !same_json(actual, expected) { failed.push(move stem) }
+            checked += 1
+        }
+        failed.sort()
+        assert std.text.join(failed, " ") == ""
+        assert checked == 39
+    }
+}
+
+/// Equality that ignores the order of object keys.
+priv fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() || a.len() != b.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(other) = b.get_view(keys[i]) else { return false }
+                if !same_json(values[i], other) { return false }
+            }
+            true
+        }
+        .List { items } => {
+            if !b.is_array() || a.len() != b.len() { return false }
+            for i in 0..items.len() {
+                let .Some(other) = b.at_view(i) else { return false }
+                if !same_json(items[i], other) { return false }
+            }
+            true
+        }
+        _ => a.encode() == b.encode(),
+    }
+}
+
+priv fn resource_json(resource: Resource) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "Resource")
+    w.key("body")
+    w.begin_array()
+    for item in resource.body {
+        put_entry(mut w, item)
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn open_node(mut w: std.json.Writer, kind: str) {
+    w.begin_object()
+    w.field_str("type", kind)
+}
+
+priv fn put_entry(mut w: std.json.Writer, item: Entry) {
+    match item {
+        .Message(message) => {
+            open_node(mut w, "Message")
+            put_id(mut w, "id", message.id)
+            w.key("value")
+            if message.value is .Some(value) { put_pattern(mut w, value) } else { w.null() }
+            put_attributes(mut w, message.attributes)
+            put_attached(mut w, message.comment)
+            w.end_object()
+        }
+        .Term(term) => {
+            open_node(mut w, "Term")
+            put_id(mut w, "id", term.id)
+            w.key("value")
+            put_pattern(mut w, term.value)
+            put_attributes(mut w, term.attributes)
+            put_attached(mut w, term.comment)
+            w.end_object()
+        }
+        .Comment(text) => put_comment(mut w, "Comment", text),
+        .GroupComment(text) => put_comment(mut w, "GroupComment", text),
+        .ResourceComment(text) => put_comment(mut w, "ResourceComment", text),
+        .Junk(broken) => {
+            open_node(mut w, "Junk")
+            // The fixtures carry no annotations; errors have their own tests.
+            w.key("annotations")
+            w.begin_array()
+            w.end_array()
+            w.field_str("content", broken.content)
+            w.end_object()
+        }
+    }
+}
+
+priv fn put_comment(mut w: std.json.Writer, kind: str, text: str) {
+    open_node(mut w, kind)
+    w.field_str("content", text)
+    w.end_object()
+}
+
+priv fn put_attached(mut w: std.json.Writer, comment: Option<str>) {
+    w.key("comment")
+    if comment is .Some(text) { put_comment(mut w, "Comment", text) } else { w.null() }
+}
+
+priv fn put_id(mut w: std.json.Writer, field: str, name: str) {
+    w.key(field)
+    open_node(mut w, "Identifier")
+    w.field_str("name", name)
+    w.end_object()
+}
+
+priv fn put_optional_id(mut w: std.json.Writer, field: str, name: Option<str>) {
+    if name is .Some(text) {
+        put_id(mut w, field, text)
+    } else {
+        w.key(field)
+        w.null()
+    }
+}
+
+priv fn put_attributes(mut w: std.json.Writer, list: Vec<Attribute>) {
+    w.key("attributes")
+    w.begin_array()
+    for item in list {
+        open_node(mut w, "Attribute")
+        put_id(mut w, "id", item.id)
+        w.key("value")
+        put_pattern(mut w, item.value)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn put_pattern(mut w: std.json.Writer, value: Pattern) {
+    open_node(mut w, "Pattern")
+    w.key("elements")
+    w.begin_array()
+    for element in value.elements {
+        match element {
+            .Text(text) => {
+                open_node(mut w, "TextElement")
+                w.field_str("value", text)
+                w.end_object()
+            }
+            .Placeable(inner) => put_placeable(mut w, inner),
+        }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn put_placeable(mut w: std.json.Writer, inner: Expression) {
+    open_node(mut w, "Placeable")
+    w.key("expression")
+    put_expression(mut w, inner)
+    w.end_object()
+}
+
+priv fn put_literal(mut w: std.json.Writer, kind: str, text: str) {
+    open_node(mut w, kind)
+    w.field_str("value", text)
+    w.end_object()
+}
+
+priv fn put_expression(mut w: std.json.Writer, value: Expression) {
+    match value {
+        .StringLiteral(text) => put_literal(mut w, "StringLiteral", text),
+        .NumberLiteral(text) => put_literal(mut w, "NumberLiteral", text),
+        .MessageReference { id, attribute } => {
+            open_node(mut w, "MessageReference")
+            put_id(mut w, "id", id)
+            put_optional_id(mut w, "attribute", attribute)
+            w.end_object()
+        }
+        .TermReference { id, attribute, arguments } => {
+            open_node(mut w, "TermReference")
+            put_id(mut w, "id", id)
+            put_optional_id(mut w, "attribute", attribute)
+            w.key("arguments")
+            if arguments is .Some(list) { put_arguments(mut w, list) } else { w.null() }
+            w.end_object()
+        }
+        .VariableReference(name) => {
+            open_node(mut w, "VariableReference")
+            put_id(mut w, "id", name)
+            w.end_object()
+        }
+        .FunctionReference { id, arguments } => {
+            open_node(mut w, "FunctionReference")
+            put_id(mut w, "id", id)
+            w.key("arguments")
+            put_arguments(mut w, arguments)
+            w.end_object()
+        }
+        .Select { selector, variants } => {
+            open_node(mut w, "SelectExpression")
+            w.key("selector")
+            put_expression(mut w, selector.view())
+            w.key("variants")
+            w.begin_array()
+            for item in variants {
+                put_variant(mut w, item)
+            }
+            w.end_array()
+            w.end_object()
+        }
+        .Placeable(inner) => put_placeable(mut w, inner.view()),
+    }
+}
+
+priv fn put_variant(mut w: std.json.Writer, item: Variant) {
+    open_node(mut w, "Variant")
+    w.key("key")
+    match item.key {
+        .Identifier(name) => {
+            open_node(mut w, "Identifier")
+            w.field_str("name", name)
+            w.end_object()
+        }
+        .Number(text) => put_literal(mut w, "NumberLiteral", text),
+    }
+    w.key("value")
+    put_pattern(mut w, item.value)
+    w.field_bool("default", item.is_default)
+    w.end_object()
+}
+
+priv fn put_arguments(mut w: std.json.Writer, list: CallArguments) {
+    open_node(mut w, "CallArguments")
+    w.key("positional")
+    w.begin_array()
+    for value in list.positional {
+        put_expression(mut w, value)
+    }
+    w.end_array()
+    w.key("named")
+    w.begin_array()
+    for pair in list.named {
+        open_node(mut w, "NamedArgument")
+        put_id(mut w, "name", pair.name)
+        w.key("value")
+        match pair.value {
+            .Str(text) => put_literal(mut w, "StringLiteral", text),
+            .Number(text) => put_literal(mut w, "NumberLiteral", text),
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+}

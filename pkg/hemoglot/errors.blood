@@ -1,0 +1,34 @@
+// The error messages are those of fluent.js (fluent-syntax/src/errors.ts).
+// Copyright 2013 Mozilla Foundation and others. Apache-2.0.
+namespace hemoglot
+
+/// The message for an error code; `arg` is the code's argument, or empty.
+priv fn error_message(code: str, arg: str) -> str {
+    match code {
+        "E0002" => "Expected an entry start",
+        "E0003" => "Expected token: \"$arg\"",
+        "E0004" => "Expected a character from range: \"$arg\"",
+        "E0005" => "Expected message \"$arg\" to have a value or attributes",
+        "E0006" => "Expected term \"-$arg\" to have a value",
+        "E0008" => "The callee has to be an upper-case identifier or a term",
+        "E0010" => "Expected one of the variants to be marked as default (*)",
+        "E0011" => "Expected at least one variant after \"->\"",
+        "E0012" => "Expected value",
+        "E0013" => "Expected variant key",
+        "E0014" => "Expected literal",
+        "E0015" => "Only one variant can be marked as default (*)",
+        "E0016" => "Message references cannot be used as selectors",
+        "E0017" => "Terms cannot be used as selectors",
+        "E0018" => "Attributes of messages cannot be used as selectors",
+        "E0019" => "Attributes of terms cannot be used as placeables",
+        "E0020" => "Unterminated string expression",
+        "E0021" => "Positional arguments must not follow named arguments",
+        "E0022" => "Named arguments must be unique",
+        "E0025" => "Unknown escape sequence: \\$arg.",
+        "E0026" => "Invalid Unicode escape sequence: \\$arg.",
+        "E0027" => "Unbalanced closing brace in TextElement.",
+        "E0028" => "Expected an inline expression",
+        "E0029" => "Expected simple expression as selector",
+        _ => "Nesting is too deep",
+    }
+}

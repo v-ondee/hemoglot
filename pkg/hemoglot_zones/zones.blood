@@ -1,0 +1,62 @@
+// Time zone names for `hemoglot_dates`.
+namespace hemoglot_zones
+
+/// Makes `b` write dates in its locale with time zone names.
+pub fn install(mut b: hemoglot.Bundle) {
+    b.set_date_formatter(format)
+}
+
+pub fn format(locale: str, value: hemoglot.DateTime) -> str {
+    hemoglot_dates.format_with(locale, value, zone_name)
+}
+
+/// The name of a zone in a locale; `.None` where CLDR has none, which leaves the
+/// caller to show an offset.
+pub fn zone_name(locale: str, zone: hemoglot.Zone, style: hemoglot.ZoneStyle) -> Option<str> {
+    let form: str = match style {
+        .Short => if zone.daylight { "sd" } else { "ss" },
+        .Long => if zone.daylight { "ld" } else { "ls" },
+        .ShortGeneric => "sg",
+        .LongGeneric => "lg",
+        .ShortOffset | .LongOffset => return .None,
+    }
+    let id: str = canonical_zone(zone.id) ?? zone.id.clone()
+    let names = block(block_of(locale))
+    // A zone's own name (British Summer Time) comes before its metazone's.
+    if find_name(names, "$id/$form=") is .Some(found) { return .Some(found.clone()) }
+    let .Some(metazone) = metazone_of(id) else { return .None }
+    if find_name(names, "$metazone/$form=") is .Some(found) { return .Some(found.clone()) }
+    // A metazone without daylight time (India) goes by its standard name.
+    if style == .LongGeneric && find_name(names, "$metazone/ld=") is .None && find_name(names, "$id/ld=") is .None {
+        return find_name(names, "$metazone/ls=")
+    }
+    if style == .ShortGeneric && find_name(names, "$metazone/sd=") is .None && find_name(names, "$id/sd=") is .None {
+        return find_name(names, "$metazone/ss=")
+    }
+    .None
+}
+
+priv fn block_of(locale: str) -> u64 {
+    let tag = hemoglot_dates.lookup_tag(locale)
+    while !tag.is_empty() {
+        if locale_row(tag) is .Some(row) { return row[0] }
+        tag = hemoglot.parent_tag(tag)
+    }
+    root_row()[0]
+}
+
+/// The value of the first `prefix` entry in a table of entries joined by
+/// U+001F. Searching the table in place avoids splitting it on every call.
+priv fn find_name(names: str, prefix: str) -> Option<str> {
+    let from: u64 = 0
+    loop {
+        let at = names.find_from(prefix, from) catch { NotFound { .. } => return .None }
+        // A match inside an entry is another zone's: `GMT/` in `Etc/GMT/`.
+        if at == 0 || names.byte(at - 1) == 0x1F {
+            let start = at + prefix.len()
+            let end = names.find_from("\u{1F}", start) ?? names.len()
+            return .Some(names[start..end].clone())
+        }
+        from = at + 1
+    }
+}

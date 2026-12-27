@@ -1,0 +1,21 @@
+namespace hemoglot
+
+priv fn date_text(move value: Value) -> str {
+    let bundle = Bundle.new("en")
+    bundle.set_isolating(false)
+    let problems = bundle.add_resource(parse("m = { DATETIME($$d, dateStyle: \"full\") }\n"))
+    assert problems.len() == 0
+    let args: Map<str, Value> = Map.new()
+    args.insert("d", move value)
+    let errors: Vec<Error> = []
+    let out = bundle.format("m", args, mut errors)
+    assert errors.len() == 0
+    out
+}
+
+test "without a date formatter a date is ISO 8601" {
+    let at = std.time.utc(std.time.parse_rfc3339("2026-03-05T14:07:09Z")?)
+    assert date_text(Value.date_time(at)) == "2026-03-05T14:07:09"
+    let zone = Zone { offset_minutes: -330, id: "", daylight: false }
+    assert date_text(Value.zoned(at, move zone)) == "2026-03-05T14:07:09-05:30"
+}
