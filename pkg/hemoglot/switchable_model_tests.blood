@@ -1,0 +1,112 @@
+// The model of changing languages: which one is shown, and what `switch_to`
+// answers. `conform` takes every transition of the model against the real layer.
+namespace hemoglot
+
+@derive(Copy, Eq, Hash)
+priv struct Screen {
+    language: u64
+    accepted: bool
+}
+
+/// The index of the locale asked for.
+@derive(Copy)
+priv struct SwitchTo {
+    name: u64
+}
+
+/// "de" has strings but is not listed, "es" is listed but has none.
+priv fn asked(name: u64) -> str {
+    ["en", "fr", "de", "es", "xx"][name].clone()
+}
+
+priv const NOTHING_LOADED: u64 = 0
+priv const ENGLISH: u64 = 1
+priv const FRENCH: u64 = 2
+priv const MIXED: u64 = 3
+
+@derive(Copy)
+priv struct Languages {}
+
+impl verify.Model<Screen, SwitchTo> for Languages {
+    fn init(m: Self, mut out: Vec<Screen>) {
+        out.push(Screen { language: NOTHING_LOADED, accepted: false })
+    }
+
+    fn actions(m: Self, s: Screen, mut out: Vec<SwitchTo>) {
+        for name in 0..5 {
+            out.push(SwitchTo { name })
+        }
+    }
+
+    fn step(m: Self, s: Screen, a: SwitchTo) -> Option<Screen> {
+        match a.name {
+            0 => .Some(Screen { language: ENGLISH, accepted: true }),
+            1 => .Some(Screen { language: FRENCH, accepted: true }),
+            _ => .Some(Screen { language: s.language, accepted: false }),
+        }
+    }
+}
+
+impl verify.Named<SwitchTo> for Languages {
+    fn action_name(m: Self, a: SwitchTo) -> str {
+        "switch_to(${asked(a.name)})"
+    }
+}
+
+priv layer Catalog.Modelled: Catalog {
+    fn locales() -> Vec<str> { ["en", "fr", "es"] }
+
+    fn source(locale: str) -> Option<str> {
+        match locale {
+            "en" => .Some("who = en\n    .title = en\nonly = en\n"),
+            "fr" => .Some("who = fr\n    .title = fr\n"),
+            "de" => .Some("who = de\n"),
+            _ => .None,
+        }
+    }
+}
+
+/// The language on screen, or `MIXED` when the messages disagree.
+priv fn shown() -> u64 needs { Translator } {
+    let who = msg("who").text()
+    let title = msg("who").attr("title").text()
+    let only = msg("only").text()
+    if who == "{who}" && title == "{who.title}" && only == "{only}" { return NOTHING_LOADED }
+    // "only" is English whatever the language, as the fallback.
+    if only != "en" || who != title { return MIXED }
+    if who == "en" { ENGLISH } else if who == "fr" { FRENCH } else { MIXED }
+}
+
+/// The real layer. It lives only inside its `provide`, so the actions so far are
+/// replayed to see where it stands.
+priv struct Real {
+    done: Vec<SwitchTo>
+}
+
+impl verify.Sut<Screen, SwitchTo> for Real {
+    fn reset(mut sut: Self) {
+        sut.done.clear()
+    }
+
+    fn apply(mut sut: Self, a: SwitchTo) fails { verify.Refused } {
+        sut.done.push(a)
+    }
+
+    fn observe(sut: Self) -> Screen {
+        let screen = Screen { language: NOTHING_LOADED, accepted: false }
+        provide { Catalog.Modelled, Translator.Switchable("en") } {
+            for a in sut.done {
+                screen.accepted = switch_to(asked(a.name))
+            }
+            screen.language = shown()
+        }
+        screen
+    }
+}
+
+test "the switchable translator follows the model on every transition" {
+    let model = verify.spec<Languages, Screen, SwitchTo>(Languages {})
+    let space = model.explore(.{ name: "languages", deadlock: true })
+    let real = Real { done: [] }
+    model.conform(space, mut real, .{ name: "languages" })
+}

@@ -1,12 +1,17 @@
 namespace hemoglot
 
-/// The messages, terms and functions of one locale.
+/// The messages and terms of one locale. How they are formatted is in `Hooks`.
 pub struct Bundle {
     priv locale: str
     priv plurals: PluralRules
     priv symbols: NumberSymbols
     priv messages: Map<str, Message>
     priv terms: Map<str, Term>
+}
+
+/// How an app formats, the same for every locale: its functions, isolation,
+/// text transform and date formatter.
+pub struct Hooks {
     priv functions: Map<str, Function>
     priv isolating: bool
     priv transform: Option<Transform>
@@ -20,7 +25,7 @@ priv struct Function {
 
 @derive(Copy)
 priv struct Transform {
-    run: fn(str) -> str
+    run: fn(str, str) -> str
 }
 
 @derive(Copy)
@@ -62,11 +67,11 @@ pub fn Bundle.new(locale: str) -> Bundle {
         symbols: locale_symbols(locale),
         messages: Map.new(),
         terms: Map.new(),
-        functions: Map.new(),
-        isolating: true,
-        transform: .None,
-        date_formatter: .None,
     }
+}
+
+pub fn Hooks.new() -> Hooks {
+    Hooks { functions: Map.new(), isolating: true, transform: .None, date_formatter: .None }
 }
 
 /// Adds messages and terms, keeping the first definition of each id.
@@ -80,24 +85,25 @@ pub fn Bundle.add_resource_overriding(mut b: Bundle, move r: Resource) -> Vec<Er
 }
 
 /// Registers a function, replacing a built-in of the same name.
-pub fn Bundle.add_function(mut b: Bundle, move name: str, f: fn(Args) -> Result<Value, FunctionError>) {
-    b.functions.insert(name, Function { run: f })
+pub fn Hooks.add_function(mut h: Hooks, move name: str, f: fn(Args) -> Result<Value, FunctionError>) {
+    h.functions.insert(name, Function { run: f })
 }
 
 /// Whether placeables are wrapped in Unicode isolation marks. On by default.
-pub fn Bundle.set_isolating(mut b: Bundle, on: bool) {
-    b.isolating = on
+pub fn Hooks.set_isolating(mut h: Hooks, on: bool) {
+    h.isolating = on
 }
 
-/// A function applied to the translated text, not to inserted values.
-pub fn Bundle.set_transform(mut b: Bundle, f: fn(str) -> str) {
-    b.transform = .Some(Transform { run: f })
+/// A function applied to the translated text, not to inserted values, given the
+/// locale of the bundle.
+pub fn Hooks.set_transform(mut h: Hooks, f: fn(str, str) -> str) {
+    h.transform = .Some(Transform { run: f })
 }
 
-/// Sets how dates are written, given the bundle's locale. Without one they print
+/// Sets how dates are written, given the locale of the bundle. Without one they print
 /// as ISO 8601. `hemoglot_dates.install` calls this.
-pub fn Bundle.set_date_formatter(mut b: Bundle, f: fn(str, DateTime) -> str) {
-    b.date_formatter = .Some(DateFormatter { run: f })
+pub fn Hooks.set_date_formatter(mut h: Hooks, f: fn(str, DateTime) -> str) {
+    h.date_formatter = .Some(DateFormatter { run: f })
 }
 
 /// The locale the bundle was made for.

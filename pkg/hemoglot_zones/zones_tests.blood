@@ -30,15 +30,16 @@ test "an unknown zone has no name" {
 
 test "install writes dates with zone names" {
     let bundle = hemoglot.Bundle.new("en")
-    bundle.set_isolating(false)
-    install(mut bundle)
+    let hooks = hemoglot.Hooks.new()
+    hooks.set_isolating(false)
+    install(mut hooks)
     let problems = bundle.add_resource(hemoglot.parse("m = { DATETIME($$d, timeStyle: \"full\") }\n"))
     assert problems.len() == 0
     let args: Map<str, hemoglot.Value> = Map.new()
     let zone = hemoglot.Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }
     args.insert("d", hemoglot.Value.zoned(when("2026-03-05T14:07:00Z")?, move zone))
     let errors: Vec<hemoglot.Error> = []
-    assert bundle.format("m", args, mut errors) == "2:07:00\u{202F}PM Central European Standard Time"
+    assert bundle.format(hooks, "m", args, mut errors) == "2:07:00\u{202F}PM Central European Standard Time"
 }
 
 test "a name is found only where an entry starts" {

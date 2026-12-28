@@ -1,0 +1,95 @@
+namespace hemoglot
+
+priv fn only(locale: str, source: str) -> Localization {
+    let bundle = Bundle.new(locale)
+    let problems = bundle.add_resource(parse(source))
+    assert problems.len() == 0
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
+    Localization.new([move bundle], move hooks)
+}
+
+priv fn greeting() -> str needs { Translator } {
+    msg("hello").value("name", "Ada").text()
+}
+
+// Appends each error to a file, to see what reaches `report`.
+priv layer Translator.Recorded: Translator needs { Translator, std.sys.Fs } {
+    fn report(error: Error) {
+        let seen = ""
+        if std.sys.Fs.exists("seen") ?? false {
+            seen = try { std.sys.Fs.read_text("seen")? } catch { e => "unreadable: ${dbg(e)};" }
+        }
+        seen.push("${error.locale} ${error.kind} ${error.name};")
+        try { std.sys.write_text("seen", seen)? } catch { e => { let _ = dbg(e) } }
+    }
+    ..
+}
+
+test "variables, attributes and a nested language" {
+    let en = only("en", "hello = Hello, { $$name }\nsum = { $$n } and { $$x }\nlogin = Sign in\n    .title = Sign in here\n")
+    let fr = only("fr", "hello = Bonjour, { $$name }\n")
+    provide { Translator.Localized(en) } {
+        assert greeting() == "Hello, Ada"
+        assert msg("sum").int("n", 3).float("x", 1.5).text() == "3 and 1.5"
+        assert msg("login").attr("title").text() == "Sign in here"
+        provide { Translator.Localized(fr) } {
+            assert greeting() == "Bonjour, Ada"
+        }
+        assert greeting() == "Hello, Ada"
+    }
+}
+
+test "without a handler errors are dropped" {
+    let en = only("en", "a = b\n")
+    provide { Translator.Localized(en) } {
+        assert msg("nope").text() == "{nope}"
+    }
+}
+
+test "a handler receives the errors, fallbacks included" {
+    let bundles = Localization.new([Bundle.new("fr"), Bundle.new("en")], Hooks.new())
+    provide { std.sys.MemFs, Translator.Localized(bundles), Translator.Recorded } {
+        assert msg("nope").text() == "{nope}"
+        assert std.sys.Fs.read_text("seen")? == "fr ErrorKind.UnknownMessage nope;en ErrorKind.UnknownMessage nope;"
+    }
+}
+
+priv struct UserName {
+    first: str
+}
+
+impl ToValue for UserName {
+    fn to_value(x: UserName) -> Value { .Str(x.first.clone()) }
+}
+
+test "value takes strings, numbers, dates and types of the app" {
+    let en = only("en", "all = { $$s } { $$t } { $$i } { $$u } { $$f } { $$d } { $$n } { $$v }\n")
+    let text = "owned"
+    let signed: i64 = -2
+    let length: u64 = 3
+    let ratio: f64 = 1.5
+    let at = std.time.utc(std.time.parse_rfc3339("2026-03-05T14:07:00Z")?)
+    provide { Translator.Localized(en) } {
+        let shown = msg("all")
+            .value("s", "literal")
+            .value("t", text)
+            .value("i", signed)
+            .value("u", length)
+            .value("f", ratio)
+            .value("d", at)
+            .value("n", UserName { first: "Ada" })
+            .value("v", Value.int(7))
+            .text()
+        assert shown == "literal owned -2 3 1.5 2026-03-05T14:07:00 Ada 7"
+    }
+}
+
+test "a zone makes the date read there" {
+    let en = only("en", "m = { $$when }\n")
+    let paris = Zone { offset_minutes: 60, id: "Europe/Paris", daylight: false }
+    let at = std.time.utc(std.time.parse_rfc3339("2026-03-05T14:07:00Z")?)
+    provide { Translator.Localized(en) } {
+        assert msg("m").value("when", paris.at(at)).text() == "2026-03-05T14:07:00+01:00"
+    }
+}

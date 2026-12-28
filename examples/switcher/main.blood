@@ -1,0 +1,79 @@
+// A window whose language changes as you click. From the root:
+//
+//   blood run switcher.main
+//
+// Only `on` knows that there is more than one language: it calls `switch_to`.
+// The next frame asks for every text again.
+namespace switcher
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Pick(u64),
+    Fewer,
+    More,
+}
+
+@derive(Copy)
+pub struct State {
+    /// The highlighted segment of the language control.
+    pub picked: u64 = 0
+    pub count: u64 = 1
+}
+
+/// The translated texts of the window.
+pub struct Texts {
+    pub greeting: str
+    pub unread: str
+    pub meeting: str
+}
+
+pub fn texts(count: u64) -> Texts needs { hemoglot.Translator } {
+    Texts {
+        greeting: hemoglot.msg("greeting").value("name", "Ada").text(),
+        unread: hemoglot.msg("unread").value("count", count).text(),
+        meeting: hemoglot.msg("meeting").value("date", meeting_day()).text(),
+    }
+}
+
+priv fn meeting_day() -> std.time.DateTime {
+    let .Ok(at) = try std.time.parse_rfc3339("2027-03-05T14:00:00Z") else {
+        assert false
+        return meeting_day()
+    }
+    std.time.utc(at)
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) needs { hemoglot.Translator } {
+    let theme = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(24.0) })
+    let shown = texts(s.count)
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        ui.kit.segments(mut v, "language", NAMES, s.picked, 420.0, .Dark) { i => .Pick(i) }
+        v.text("greeting", shown.greeting, ui.StyleId.none())
+        v.text("unread", shown.unread, ui.StyleId.none())
+        v.row("count", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("fewer", "−", .Fewer)
+            v.button("more", "+", .More)
+        }
+        v.text("meeting", shown.meeting, ui.StyleId.none())
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg) needs { hemoglot.Translator } {
+    match msg {
+        .Pick(i) => {
+            if hemoglot.switch_to(LOCALES[i]) { s.picked = i }
+        }
+        .Fewer => {
+            if s.count > 0 { s.count -= 1 }
+        }
+        .More => s.count += 1
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, BuiltIn, hemoglot.Translator.Switchable("en") } {
+        let _ = hemoglot.switch_to(LOCALES[0])
+        ui.app.run("Hemoglot", 480.0, 280.0, State {}, { s, v => draw(s, mut v) }, { s, move msg, _cmds => update(mut s, move msg) })
+    }
+}

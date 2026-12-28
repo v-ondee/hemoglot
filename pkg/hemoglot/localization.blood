@@ -1,13 +1,15 @@
 // Fallback across locales: a message is taken from the first bundle that has it.
 namespace hemoglot
 
-/// Bundles in order of preference, usually one for each negotiated locale.
+/// Bundles in order of preference, usually one for each negotiated locale, and
+/// how to format them.
 pub struct Localization {
     priv bundles: Vec<Bundle>
+    priv hooks: Hooks
 }
 
-pub fn Localization.new(move bundles: Vec<Bundle>) -> Localization {
-    Localization { bundles }
+pub fn Localization.new(move bundles: Vec<Bundle>, move hooks: Hooks) -> Localization {
+    Localization { bundles, hooks }
 }
 
 pub fn Localization.has_message(l: Localization, id: str) -> bool {
@@ -29,27 +31,29 @@ pub fn Localization.locale_of(l: Localization, id: str) -> Option<str> {
 /// Like `Bundle.format`. Each bundle passed over because it lacks the message
 /// reports `UnknownMessage` with its locale.
 pub fn Localization.format(l: Localization, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
-    for bundle in l.bundles {
-        if bundle.has_message(id) { return bundle.format(id, args, mut errors) }
-        note_missing(bundle, id, mut errors)
-    }
-    if l.bundles.is_empty() { errors.push(failure(.UnknownMessage, id)) }
-    "{$id}"
+    let .Some(i) = supplier(l.bundles, id, mut errors) else { return "{$id}" }
+    l.bundles[i].format(l.hooks, id, args, mut errors)
 }
 
 /// The message is chosen by its id: an attribute missing from that bundle is not
 /// looked up in the next one, so a message is never a mix of two languages.
 pub fn Localization.format_attribute(l: Localization, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
-    for bundle in l.bundles {
-        if bundle.has_message(id) { return bundle.format_attribute(id, attr, args, mut errors) }
-        note_missing(bundle, id, mut errors)
-    }
-    if l.bundles.is_empty() { errors.push(failure(.UnknownMessage, id)) }
-    "{$id.$attr}"
+    let .Some(i) = supplier(l.bundles, id, mut errors) else { return "{$id.$attr}" }
+    l.bundles[i].format_attribute(l.hooks, id, attr, args, mut errors)
 }
 
-priv fn note_missing(bundle: Bundle, id: str, mut errors: Vec<Error>) {
+/// The first bundle that has the message.
+priv fn supplier(bundles: Vec<Bundle>, id: str, mut errors: Vec<Error>) -> Option<u64> {
+    for i in 0..bundles.len() {
+        if bundles[i].has_message(id) { return .Some(i) }
+        note_missing(bundles[i].locale, id, mut errors)
+    }
+    if bundles.is_empty() { errors.push(failure(.UnknownMessage, id)) }
+    .None
+}
+
+priv fn note_missing(locale: str, id: str, mut errors: Vec<Error>) {
     let first = errors.len()
     errors.push(failure(.UnknownMessage, id))
-    stamp(bundle.locale, mut errors, first)
+    stamp(locale, mut errors, first)
 }

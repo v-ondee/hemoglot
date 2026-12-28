@@ -1,0 +1,90 @@
+namespace hemoglot
+
+priv layer Catalog.InMemory: Catalog {
+    fn locales() -> Vec<str> { ["en", "fr"] }
+
+    fn source(locale: str) -> Option<str> {
+        match locale {
+            "en" => .Some("hello = Hello\nbye = Goodbye\nfiles = { $$count ->\n    [one] one file\n   *[other] { $$count } files\n}\n"),
+            "fr" => .Some("hello = Bonjour\nfiles = { $$count ->\n    [one] { $$count } fichier\n   *[other] { $$count } fichiers\n}\n"),
+            _ => .None,
+        }
+    }
+
+    fn prepare(locale: str, mut h: Hooks) {
+        h.set_isolating(false)
+    }
+}
+
+// Knows nothing about the language in use.
+priv fn page() -> str needs { Translator } {
+    "${msg("hello").text()}, ${msg("files").int("count", 0).text()}"
+}
+
+test "switching loads the new strings, with the fallback behind them" {
+    provide { Catalog.InMemory, Translator.Switchable("en") } {
+        assert msg("hello").text() == "{hello}"
+        assert switch_to("en")
+        assert page() == "Hello, 0 files"
+        assert switch_to("fr")
+        // Zero is singular in French.
+        assert page() == "Bonjour, 0 fichier"
+        assert msg("bye").text() == "Goodbye"
+        assert !switch_to("xx")
+        assert msg("hello").text() == "Bonjour"
+    }
+}
+
+priv fn here_locale(args: Args) -> Result<Value, FunctionError> {
+    .Ok(.Str("${args.locale}!"))
+}
+
+priv fn french(args: Args) -> Result<Value, FunctionError> {
+    .Ok(.Str("ici"))
+}
+
+priv fn marked(locale: str, text: str) -> str {
+    text.replace("At", "Chez")
+}
+
+priv layer Catalog.PerLocale: Catalog {
+    // "de" has strings but is not listed.
+    fn locales() -> Vec<str> { ["en", "fr"] }
+
+    fn source(locale: str) -> Option<str> {
+        match locale {
+            "en" => .Some("where = { HERE() }\n    .title = At { HERE() }\nonly = At { HERE() }\n"),
+            "fr" | "de" => .Some("where = { HERE() }\n    .title = At { HERE() }\n"),
+            _ => .None,
+        }
+    }
+
+    fn prepare(locale: str, mut h: Hooks) {
+        h.set_isolating(false)
+        h.add_function("HERE", here_locale)
+        if locale == "fr" {
+            h.add_function("HERE", french)
+            h.set_transform(marked)
+        }
+    }
+}
+
+test "each language has its own hooks, and the fallback keeps its own" {
+    provide { Catalog.PerLocale, Translator.Switchable("en") } {
+        assert switch_to("en")
+        assert msg("where").text() == "en!"
+        assert switch_to("fr")
+        assert msg("where").text() == "ici"
+        assert msg("where").attr("title").text() == "Chez ici"
+        // Missing in French: English text, English hooks.
+        assert msg("only").text() == "At en!"
+        assert !switch_to("de")
+        assert msg("where").text() == "ici"
+    }
+}
+
+test "a translator that cannot switch says so" {
+    provide { Translator.Localized(Localization.new([], Hooks.new())) } {
+        assert !switch_to("fr")
+    }
+}

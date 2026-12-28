@@ -1,0 +1,6 @@
+Package {
+    name: "hemoglot_tz"
+    version: "0.2.0"
+    caps: [.Fs]
+    deps: [Dep { name: "hemoglot" }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+}

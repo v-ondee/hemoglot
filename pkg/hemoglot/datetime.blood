@@ -74,6 +74,12 @@ pub fn Value.zoned(at: std.time.DateTime, move zone: Zone) -> Value {
     .DateTime(DateTime { at, zone: .Some(move zone), options: DateTimeOptions.default() })
 }
 
+/// The date and time `at`, read in this zone, ready for `Msg.value`. `at` is
+/// already the local time there.
+pub fn Zone.at(zone: Zone, at: std.time.DateTime) -> DateTime {
+    DateTime { at, zone: .Some(zone.clone()), options: DateTimeOptions.default() }
+}
+
 /// What a date shows without a date formatter.
 priv fn iso_date_time(value: DateTime) -> str {
     let text = "${value.at}"

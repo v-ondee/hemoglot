@@ -1,9 +1,9 @@
 // Time zone names for `hemoglot_dates`.
 namespace hemoglot_zones
 
-/// Makes `b` write dates in its locale with time zone names.
-pub fn install(mut b: hemoglot.Bundle) {
-    b.set_date_formatter(format)
+/// Makes `h` write dates in the bundle's locale with time zone names.
+pub fn install(mut h: hemoglot.Hooks) {
+    h.set_date_formatter(format)
 }
 
 pub fn format(locale: str, value: hemoglot.DateTime) -> str {

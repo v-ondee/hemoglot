@@ -10,15 +10,24 @@ priv struct Shown {
 
 priv fn bundle_of(ftl: str) -> Bundle {
     let b = Bundle.new("en-US")
-    b.set_isolating(false)
     let errors = b.add_resource(parse(ftl))
     assert errors.is_empty()
     b
 }
 
+priv fn no_isolation() -> Hooks {
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
+    hooks
+}
+
 priv fn show_with(b: Bundle, id: str, args: Map<str, Value>) -> Shown {
+    show_hooked(b, no_isolation(), id, args)
+}
+
+priv fn show_hooked(b: Bundle, h: Hooks, id: str, args: Map<str, Value>) -> Shown {
     let errors: Vec<Error> = []
-    let text = b.format(id, args, mut errors)
+    let text = b.format(h, id, args, mut errors)
     let kinds: Vec<ErrorKind> = []
     for error in errors {
         kinds.push(error.kind)
@@ -162,18 +171,19 @@ test "string literals are unescaped" {
 test "isolation wraps values but not the translator's text" {
     let b = Bundle.new("en")
     assert b.add_resource(parse("o = Foo\nm = { o } { $$a } { \"s\" } { 1 }\nalone = { $$a }")).is_empty()
-    assert show_with(b, "m", one("a", .Str("x"))).text == "Foo \u{2068}x\u{2069} s \u{2068}1\u{2069}"
-    assert show_with(b, "alone", one("a", .Str("x"))).text == "x"
+    assert show_hooked(b, Hooks.new(), "m", one("a", .Str("x"))).text == "Foo \u{2068}x\u{2069} s \u{2068}1\u{2069}"
+    assert show_hooked(b, Hooks.new(), "alone", one("a", .Str("x"))).text == "x"
 }
 
-priv fn shout(text: str) -> str {
-    text.replace("a", "A")
+priv fn shout(locale: str, text: str) -> str {
+    text.replace("a", if locale == "en-US" { "A" } else { "@" })
 }
 
 test "a transform changes translated text only" {
     let b = bundle_of("m = banana { $$v }")
-    b.set_transform(shout)
-    assert show_with(b, "m", one("v", .Str("papaya"))).text == "bAnAnA papaya"
+    let h = no_isolation()
+    h.set_transform(shout)
+    assert show_hooked(b, h, "m", one("v", .Str("papaya"))).text == "bAnAnA papaya"
 }
 
 priv fn platform(call: Args) -> Result<Value, FunctionError> {
@@ -186,10 +196,11 @@ priv fn refuse(call: Args) -> Result<Value, FunctionError> {
 
 test "custom functions receive arguments and may refuse" {
     let b = bundle_of("m = { PLATFORM(1, \"two\", k: 3) }\nbad = { REFUSE() }")
-    b.add_function("PLATFORM", platform)
-    b.add_function("REFUSE", refuse)
-    assert show_with(b, "m", none()).text == "en-US:2:1"
-    let shown = show_with(b, "bad", none())
+    let h = no_isolation()
+    h.add_function("PLATFORM", platform)
+    h.add_function("REFUSE", refuse)
+    assert show_hooked(b, h, "m", none()).text == "en-US:2:1"
+    let shown = show_hooked(b, h, "bad", none())
     assert shown.text == "{REFUSE()}" && shown.kinds[0] == ErrorKind.FunctionFailed
 }
 
@@ -209,11 +220,11 @@ test "loading reports overrides and junk, and keeps the rest" {
 test "attributes and missing messages at the top level" {
     let b = bundle_of("m =\n  .title = T")
     let errors: Vec<Error> = []
-    assert b.format_attribute("m", "title", none(), mut errors) == "T"
+    assert b.format_attribute(no_isolation(), "m", "title", none(), mut errors) == "T"
     assert errors.is_empty()
-    assert b.format_attribute("m", "nope", none(), mut errors) == "{m.nope}"
-    assert b.format("m", none(), mut errors) == "{m}"
-    assert b.format("gone", none(), mut errors) == "{gone}"
+    assert b.format_attribute(no_isolation(), "m", "nope", none(), mut errors) == "{m.nope}"
+    assert b.format(no_isolation(), "m", none(), mut errors) == "{m}"
+    assert b.format(no_isolation(), "gone", none(), mut errors) == "{gone}"
     assert errors.len() == 3
 }
 
@@ -222,7 +233,7 @@ test "the example in spec/api.md" {
     let errors = bundle.add_resource(hemoglot.parse(r"hello = Hello, { $name }!"))
     let args: Map<str, hemoglot.Value> = Map.new()
     args.insert("name", .Str("Ada"))
-    let text = bundle.format("hello", args, mut errors)
+    let text = bundle.format(hemoglot.Hooks.new(), "hello", args, mut errors)
     assert text == "Hello, \u{2068}Ada\u{2069}!"
     assert errors.is_empty()
 }
