@@ -8,9 +8,9 @@ priv struct ZoneNames {
     find: fn(str, hemoglot.Zone, hemoglot.ZoneStyle) -> Option<str>
 }
 
-/// Makes `b` write dates in its locale. Zones show as offsets such as `GMT+1`.
-pub fn install(mut b: hemoglot.Bundle) {
-    b.set_date_formatter(format)
+/// Makes `h` write dates in the bundle's locale. Zones show as offsets such as `GMT+1`.
+pub fn install(mut h: hemoglot.Hooks) {
+    h.set_date_formatter(format)
 }
 
 pub fn format(locale: str, value: hemoglot.DateTime) -> str {

@@ -6,6 +6,7 @@ everything from the repository root.
 | `pkg/hemoglot` | parser, resolver, plurals, numbers, negotiation |
 | `pkg/hemoglot_dates` | localized dates |
 | `pkg/hemoglot_zones` | time zone names |
+| `pkg/hemoglot_tz` | time zone rules by name; the one package with a capability |
 | `docs/spec` | specifications; `upstream/` is copied from Project Fluent, unedited |
 | `tools/cldr_gen` | generates every `*data.blood` file; never edit those by hand |
 | `examples` | programs that use the packages |

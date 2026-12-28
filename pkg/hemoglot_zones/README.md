@@ -4,7 +4,7 @@
 "Central European Standard Time". Use it in place of `hemoglot_dates.install`:
 
 ```blood
-hemoglot_zones.install(mut bundle)
+hemoglot_zones.install(mut hooks)
 ```
 
 Depend on it and on `hemoglot`; `hemoglot_dates` comes along.

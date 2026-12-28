@@ -105,13 +105,14 @@ test "very long numbers keep the digits the rules read" {
 
 priv fn plural_of(locale: str, amount: Value) -> str {
     let bundle = Bundle.new(locale)
-    bundle.set_isolating(false)
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
     let ftl = "m = { $$n ->\n  [zero] zero\n  [one] one\n  [two] two\n  [few] few\n  [many] many\n *[other] other\n }"
     assert bundle.add_resource(parse(ftl)).is_empty()
     let args: Map<str, Value> = Map.new()
     args.insert("n", amount.clone())
     let errors: Vec<Error> = []
-    bundle.format("m", args, mut errors)
+    bundle.format(hooks, "m", args, mut errors)
 }
 
 test "messages select by the bundle's locale" {

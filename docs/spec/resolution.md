@@ -88,7 +88,7 @@ can turn isolation off.
 
 ## Transform
 
-A bundle may set a `str -> str` transform applied to text elements only, not to
+`Hooks` may set a `(locale, text) -> str` transform applied to text elements only, not to
 arguments or literals (used for pseudolocalization).
 
 ## Negotiation

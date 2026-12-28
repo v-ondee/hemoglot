@@ -7,14 +7,15 @@ priv fn when(text: str) -> std.time.DateTime fails { std.Malformed } {
 /// Formats `$d` with a message written as `source`, without isolation marks.
 priv fn shown(locale: str, source: str, move value: hemoglot.Value) -> str {
     let bundle = hemoglot.Bundle.new(locale)
-    bundle.set_isolating(false)
-    install(mut bundle)
+    let hooks = hemoglot.Hooks.new()
+    hooks.set_isolating(false)
+    install(mut hooks)
     let problems = bundle.add_resource(hemoglot.parse(source))
     assert problems.len() == 0
     let args: Map<str, hemoglot.Value> = Map.new()
     args.insert("d", move value)
     let errors: Vec<hemoglot.Error> = []
-    let out = bundle.format("m", args, mut errors)
+    let out = bundle.format(hooks, "m", args, mut errors)
     assert errors.len() == 0
     out
 }

@@ -2,17 +2,18 @@ namespace hemoglot
 
 priv fn bundle(locale: str, source: str) -> Bundle {
     let out = Bundle.new(locale)
-    out.set_isolating(false)
     let problems = out.add_resource(parse(source))
     assert problems.len() == 0
     out
 }
 
 priv fn french_then_english() -> Localization {
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
     Localization.new([
         bundle("fr", "hello = Bonjour\nfiles = { $$n ->\n    [one] { $$n } fichier\n   *[other] { $$n } fichiers\n}\nlogin = Connexion\n"),
         bundle("en", "hello = Hello\nbye = Goodbye\nlogin = Sign in\n    .title = Sign in to { -app }\nfiles = { $$n ->\n    [one] { $$n } file\n   *[other] { $$n } files\n}\n-app = Hemoglot\n"),
-    ])
+    ], move hooks)
 }
 
 test "a message comes from the first bundle that has it" {
@@ -48,7 +49,7 @@ test "a message no bundle has" {
     let errors: Vec<Error> = []
     assert l.format("nothing", args, mut errors) == "{nothing}"
     assert errors.len() == 2 && errors[0].locale == "fr" && errors[1].locale == "en"
-    let empty = Localization.new([])
+    let empty = Localization.new([], Hooks.new())
     let found: Vec<Error> = []
     assert empty.format_attribute("a", "b", args, mut found) == "{a.b}"
     assert found.len() == 1

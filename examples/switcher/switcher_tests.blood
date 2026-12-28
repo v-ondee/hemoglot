@@ -1,0 +1,37 @@
+namespace switcher
+
+test "picking a language changes every text of the window" {
+    provide { BuiltIn, hemoglot.Translator.Switchable("en") } {
+        let _ = hemoglot.switch_to("en")
+        let state = State {}
+        assert texts(state.count).greeting == "Hello, Ada!"
+        update(mut state, .Pick(2))
+        assert state.picked == 2
+        assert texts(state.count).greeting == "Привет, Ada!"
+        for i in 0..4 {
+            update(mut state, .More)
+        }
+        assert texts(state.count).unread == "У вас 5 непрочитанных сообщений."
+    }
+}
+
+test "every language has every text" {
+    provide { BuiltIn, hemoglot.Translator.Switchable("en"), Strict } {
+        for locale in LOCALES {
+            assert hemoglot.switch_to(locale)
+            let counts: Vec<u64> = [0, 1, 2, 5, 21]
+            for count in counts {
+                let shown = texts(count)
+                assert !shown.greeting.contains("{") && !shown.unread.contains("{") && !shown.meeting.contains("{")
+            }
+        }
+    }
+}
+
+// A missing translation would be taken from English without a sound.
+priv layer Strict: hemoglot.Translator needs { hemoglot.Translator } {
+    fn report(error: hemoglot.Error) {
+        assert false
+    }
+    ..
+}

@@ -5,7 +5,7 @@ Localized dates and times for [`hemoglot`](../hemoglot/README.md), following
 as offsets, such as `GMT+1`.
 
 ```blood
-hemoglot_dates.install(mut bundle)
+hemoglot_dates.install(mut hooks)
 ```
 
 The app converts an instant to the reader's zone (see Blood's `pkg/time`) and

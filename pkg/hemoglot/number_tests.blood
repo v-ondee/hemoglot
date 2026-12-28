@@ -3,12 +3,13 @@ namespace hemoglot
 
 priv fn formatted(locale: str, amount: Value, options: str) -> str {
     let bundle = Bundle.new(locale)
-    bundle.set_isolating(false)
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
     assert bundle.add_resource(parse("m = { NUMBER($$n$options) }")).is_empty()
     let args: Map<str, Value> = Map.new()
     args.insert("n", amount.clone())
     let errors: Vec<Error> = []
-    let text = bundle.format("m", args, mut errors)
+    let text = bundle.format(hooks, "m", args, mut errors)
     assert errors.is_empty()
     text
 }

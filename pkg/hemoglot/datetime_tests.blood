@@ -2,13 +2,14 @@ namespace hemoglot
 
 priv fn date_text(move value: Value) -> str {
     let bundle = Bundle.new("en")
-    bundle.set_isolating(false)
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
     let problems = bundle.add_resource(parse("m = { DATETIME($$d, dateStyle: \"full\") }\n"))
     assert problems.len() == 0
     let args: Map<str, Value> = Map.new()
     args.insert("d", move value)
     let errors: Vec<Error> = []
-    let out = bundle.format("m", args, mut errors)
+    let out = bundle.format(hooks, "m", args, mut errors)
     assert errors.len() == 0
     out
 }

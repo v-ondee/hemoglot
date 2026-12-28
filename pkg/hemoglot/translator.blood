@@ -1,0 +1,104 @@
+// The current language as a service, so it is not passed from function to
+// function: `provide` chooses it, `needs { Translator }` asks for it.
+namespace hemoglot
+
+/// What shows messages in the current language.
+pub service Translator {
+    fn message(id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str;
+    fn attribute(id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str;
+    /// Receives every error of a `Msg.text`. Does nothing unless a layer over
+    /// the translator overrides it.
+    /// Only a translator that can change its language overrides this.
+    fn switch_to(locale: str, mut errors: Vec<Error>) -> bool { false }
+    fn report(error: Error) {}
+}
+
+/// Translates with the fallback of a `Localization`.
+pub layer Translator.Localized(messages: view Localization): Translator {
+    fn message(id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+        messages.format(id, args, mut errors)
+    }
+
+    fn attribute(id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+        messages.format_attribute(id, attr, args, mut errors)
+    }
+}
+
+/// What `Msg.value` takes. An app implements it for types of its own.
+pub trait ToValue {
+    fn to_value(x: Self) -> Value;
+}
+
+impl ToValue for Value {
+    fn to_value(x: Value) -> Value { x.clone() }
+}
+
+impl ToValue for str {
+    fn to_value(x: str) -> Value { .Str(x.clone()) }
+}
+
+impl ToValue for i64 {
+    fn to_value(x: i64) -> Value { Value.int(x) }
+}
+
+impl ToValue for u64 {
+    fn to_value(x: u64) -> Value { Value.int(x.to_i64()) }
+}
+
+impl ToValue for f64 {
+    fn to_value(x: f64) -> Value { Value.float(x) }
+}
+
+impl ToValue for DateTime {
+    fn to_value(x: DateTime) -> Value { .DateTime(x.clone()) }
+}
+
+impl ToValue for std.time.DateTime {
+    fn to_value(x: std.time.DateTime) -> Value { Value.date_time(x) }
+}
+
+/// A message to show, with its variables.
+pub struct Msg {
+    priv id: str
+    priv attr: Option<str>
+    priv args: Map<str, Value>
+}
+
+pub fn msg(id: str) -> Msg {
+    Msg { id: id.clone(), attr: .None, args: Map.new() }
+}
+
+/// Asks for an attribute of the message instead of its value.
+pub fn Msg.attr(move m: Msg, attr: str) -> Msg {
+    m.attr = .Some(attr.clone())
+    m
+}
+
+pub fn Msg.int(move m: Msg, name: str, n: i64) -> Msg {
+    m.value(name, n)
+}
+
+pub fn Msg.float(move m: Msg, name: str, n: f64) -> Msg {
+    m.value(name, n)
+}
+
+/// Sets a variable to a string, a number, a date, or a `Value` built by hand.
+/// A number written in place has no type to go by: use `int` or `float` for it.
+pub fn Msg.value<T: ToValue>(move m: Msg, name: str, x: T) -> Msg {
+    m.args.insert(name.clone(), T.to_value(x))
+    m
+}
+
+/// The message in the current language. Always returns something to show.
+pub fn Msg.text(m: Msg) -> str needs { Translator } {
+    let errors: Vec<Error> = []
+    let text = if m.attr is .Some(attr) {
+        Translator.attribute(m.id, attr, m.args, mut errors)
+    } else {
+        Translator.message(m.id, m.args, mut errors)
+    }
+    for error in move errors {
+        Translator.report(error)
+    }
+    text
+}

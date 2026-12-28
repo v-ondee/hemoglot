@@ -1,0 +1,60 @@
+// The translations, built into the program.
+namespace switcher
+
+priv const EN: str = r#"
+greeting = Hello, { $name }!
+unread = { $count ->
+    [one] You have { $count } unread message.
+   *[other] You have { $count } unread messages.
+}
+meeting = We meet on { DATETIME($date, dateStyle: "full") }.
+"#
+
+priv const FR: str = r#"
+greeting = Bonjour, { $name } !
+unread = { $count ->
+    [one] Vous avez { $count } message non lu.
+   *[other] Vous avez { $count } messages non lus.
+}
+meeting = Rendez-vous le { DATETIME($date, dateStyle: "full") }.
+"#
+
+priv const RU: str = r#"
+greeting = Привет, { $name }!
+unread = { $count ->
+    [one] У вас { $count } непрочитанное сообщение.
+    [few] У вас { $count } непрочитанных сообщения.
+   *[many] У вас { $count } непрочитанных сообщений.
+}
+meeting = Встречаемся: { DATETIME($date, dateStyle: "full") }.
+"#
+
+priv const JA: str = r#"
+greeting = こんにちは、{ $name }さん！
+unread = 未読メッセージが{ $count }件あります。
+meeting = 打ち合わせは{ DATETIME($date, dateStyle: "full") }です。
+"#
+
+/// The languages offered, with each one's name in itself.
+pub const LOCALES: [str; 4] = ["en", "fr", "ru", "ja"]
+pub const NAMES: [str; 4] = ["English", "Français", "Русский", "日本語"]
+
+pub layer BuiltIn: hemoglot.Catalog {
+    fn locales() -> Vec<str> { ["en", "fr", "ru", "ja"] }
+
+    fn source(locale: str) -> Option<str> {
+        match locale {
+            "en" => .Some(EN.clone()),
+            "fr" => .Some(FR.clone()),
+            "ru" => .Some(RU.clone()),
+            "ja" => .Some(JA.clone()),
+            _ => .None,
+        }
+    }
+
+    fn prepare(locale: str, mut h: hemoglot.Hooks) {
+        // The window draws isolation marks as they are, so they are left out.
+        h.set_isolating(false)
+        hemoglot_dates.install(mut h)
+    }
+}

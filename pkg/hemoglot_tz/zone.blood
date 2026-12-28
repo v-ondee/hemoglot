@@ -1,0 +1,46 @@
+// A time zone by its name. Apart from the other packages because reading the
+// system's zone rules needs files.
+namespace hemoglot_tz
+
+/// The rules of one time zone: its offsets and daylight saving.
+pub struct TimeZone {
+    priv id: str
+    priv rules: time.TimeZone
+}
+
+/// The system has no readable rules for the zone.
+pub struct NoZone {
+    pub id: str
+}
+
+/// The zone of an IANA name such as `Europe/Paris`, read from the system's zone
+/// database (`/usr/share/zoneinfo`).
+pub fn TimeZone.load(id: str) -> TimeZone needs { std.sys.Fs } fails { NoZone } {
+    try {
+        TimeZone.new(id, time.load_system(id)?)
+    } catch {
+        time.TzError { .. } | std.sys.IoError { .. } => fail NoZone { id: id.clone() }
+    }
+}
+
+/// A zone with rules the app got itself, for a system without the database.
+pub fn TimeZone.new(id: str, move rules: time.TimeZone) -> TimeZone {
+    TimeZone { id: id.clone(), rules }
+}
+
+/// What a reader in the zone sees at `instant`, ready for `Msg.value`.
+pub fn TimeZone.from_utc(z: TimeZone, instant: std.time.Timestamp) -> hemoglot.DateTime {
+    let info = z.rules.offset_at_timestamp(instant)
+    let zone = hemoglot.Zone {
+        offset_minutes: info.offset_secs / 60,
+        id: z.id.clone(),
+        daylight: in_daylight(z.id, info.is_dst, info.offset_secs),
+    }
+    zone.at(z.rules.date_time_at(instant))
+}
+
+/// Zone data may count Ireland's daylight saving backwards, marking winter (GMT)
+/// instead of summer. CLDR names the summer, "Irish Standard Time".
+priv fn in_daylight(id: str, marked: bool, offset_secs: i32) -> bool {
+    if id == "Europe/Dublin" { offset_secs > 0 } else { marked }
+}

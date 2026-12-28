@@ -83,9 +83,9 @@ all declare `caps: []`.
 | `hemoglot_dates` | names and patterns for all locales; zones as offsets | 1.06 MB |
 | `hemoglot_zones` | time zone names | 4.07 MB |
 
-An app picks one with `hemoglot_dates.install(mut bundle)` or
-`hemoglot_zones.install(mut bundle)`. Both set
-`Bundle.set_date_formatter`, which also serves a plain `{ $date }`.
+An app picks one with `hemoglot_dates.install(mut hooks)` or
+`hemoglot_zones.install(mut hooks)`. Both set
+`Hooks.set_date_formatter`, which also serves a plain `{ $date }`.
 
 ### Patterns
 

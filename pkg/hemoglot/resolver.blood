@@ -23,15 +23,15 @@ priv enum Resolved {
 }
 
 /// The value of a message. Always returns something to show.
-pub fn Bundle.format(b: Bundle, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+pub fn Bundle.format(b: Bundle, h: Hooks, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
     let first = errors.len()
-    let text = format_message(b, id, args, mut errors)
+    let text = format_message(b, h, id, args, mut errors)
     stamp(b.locale, mut errors, first)
     text
 }
 
-priv fn format_message(b: Bundle, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
-    let .Some(message) = b.messages.get_view(id) else {
+priv fn format_message(t: Bundle, h: Hooks, id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+    let .Some(message) = t.messages.get_view(id) else {
         errors.push(failure(.UnknownMessage, id))
         return "{$id}"
     }
@@ -39,34 +39,34 @@ priv fn format_message(b: Bundle, id: str, args: Map<str, Value>, mut errors: Ve
         errors.push(failure(.NoValue, id))
         return "{$id}"
     }
-    format_pattern(b, id, value, args, mut errors)
+    format_pattern(t, h, id, value, args, mut errors)
 }
 
 /// The value of a message's attribute.
-pub fn Bundle.format_attribute(b: Bundle, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+pub fn Bundle.format_attribute(b: Bundle, h: Hooks, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
     let first = errors.len()
-    let text = format_message_attribute(b, id, attr, args, mut errors)
+    let text = format_message_attribute(b, h, id, attr, args, mut errors)
     stamp(b.locale, mut errors, first)
     text
 }
 
-priv fn format_message_attribute(b: Bundle, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+priv fn format_message_attribute(t: Bundle, h: Hooks, id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
     let name = "$id.$attr"
-    let .Some(message) = b.messages.get_view(id) else {
+    let .Some(message) = t.messages.get_view(id) else {
         errors.push(failure(.UnknownMessage, id))
         return "{$name}"
     }
     for attribute in message.attributes {
-        if attribute.id == attr { return format_pattern(b, name, attribute.value, args, mut errors) }
+        if attribute.id == attr { return format_pattern(t, h, name, attribute.value, args, mut errors) }
     }
     errors.push(failure(.UnknownAttribute, name))
     "{$name}"
 }
 
-priv fn format_pattern(b: Bundle, name: str, value: Pattern, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+priv fn format_pattern(t: Bundle, h: Hooks, name: str, value: Pattern, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
     let scope = Scope { errors: [], path: [], placeables: 0, abandoned: false, term_args: .None }
     scope.path.push(name.clone())
-    let text = resolve_pattern(b, args, mut scope, value)
+    let text = resolve_pattern(t, h, args, mut scope, value)
     errors.append_move(std.mem.take(mut scope.errors))
     if scope.abandoned { return "{???}" }
     text
@@ -76,16 +76,16 @@ priv fn note(mut scope: Scope, kind: ErrorKind, name: str) {
     scope.errors.push(failure(kind, name))
 }
 
-priv fn resolve_pattern(b: Bundle, args: Map<str, Value>, mut scope: Scope, value: Pattern) -> str {
+priv fn resolve_pattern(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, value: Pattern) -> str {
     let out = ""
     let several = value.elements.len() > 1
     for element in value.elements {
         if scope.abandoned { break }
         match element {
             .Text(text) => {
-                if b.transform is .Some(transform) {
+                if h.transform is .Some(transform) {
                     let run = transform.run
-                    out.push(run(text))
+                    out.push(run(t.locale, text))
                 } else {
                     out.push(text)
                 }
@@ -97,10 +97,10 @@ priv fn resolve_pattern(b: Bundle, args: Map<str, Value>, mut scope: Scope, valu
                     note(mut scope, .TooManyPlaceables, "")
                     break
                 }
-                let isolate = b.isolating && several && needs_isolation(inner)
+                let isolate = h.isolating && several && needs_isolation(inner)
                 if isolate { out.push("\u{2068}") }
-                let resolved = resolve(b, args, mut scope, inner)
-                out.push(show(b, move resolved))
+                let resolved = resolve(t, h, args, mut scope, inner)
+                out.push(show(t, h, move resolved))
                 if isolate { out.push("\u{2069}") }
             }
         }
@@ -117,16 +117,16 @@ priv fn needs_isolation(value: Expression) -> bool {
     }
 }
 
-priv fn show(b: Bundle, move resolved: Resolved) -> str {
+priv fn show(t: Bundle, h: Hooks, move resolved: Resolved) -> str {
     match move resolved {
         .Missing(fallback) => "{$fallback}",
         .Value(value) => match move value {
             .Str(text) => text,
-            .Number(n) => format_number(b.symbols, n),
+            .Number(n) => format_number(t.symbols, n),
             .DateTime(at) => {
-                if b.date_formatter is .Some(formatter) {
+                if h.date_formatter is .Some(formatter) {
                     let run = formatter.run
-                    run(b.locale, at).clone()
+                    run(t.locale, at).clone()
                 } else {
                     iso_date_time(at)
                 }
@@ -136,16 +136,16 @@ priv fn show(b: Bundle, move resolved: Resolved) -> str {
     }
 }
 
-priv fn resolve(b: Bundle, args: Map<str, Value>, mut scope: Scope, value: Expression) -> Resolved {
+priv fn resolve(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, value: Expression) -> Resolved {
     match value {
         .StringLiteral(raw) => .Value(.Str(unescape(raw))),
         .NumberLiteral(raw) => .Value(number_literal(raw)),
         .VariableReference(name) => variable(args, mut scope, name),
-        .MessageReference { id, attribute } => message_reference(b, args, mut scope, id, attribute),
-        .TermReference { id, attribute, arguments } => term_reference(b, args, mut scope, id, attribute, arguments),
-        .FunctionReference { id, arguments } => function_reference(b, args, mut scope, id, arguments),
-        .Select { selector, variants } => select(b, args, mut scope, selector.view(), variants),
-        .Placeable(inner) => resolve(b, args, mut scope, inner.view()),
+        .MessageReference { id, attribute } => message_reference(t, h, args, mut scope, id, attribute),
+        .TermReference { id, attribute, arguments } => term_reference(t, h, args, mut scope, id, attribute, arguments),
+        .FunctionReference { id, arguments } => function_reference(t, h, args, mut scope, id, arguments),
+        .Select { selector, variants } => select(t, h, args, mut scope, selector.view(), variants),
+        .Placeable(inner) => resolve(t, h, args, mut scope, inner.view()),
     }
 }
 
@@ -160,15 +160,15 @@ priv fn variable(args: Map<str, Value>, mut scope: Scope, name: str) -> Resolved
     .Missing("$$$name")
 }
 
-priv fn message_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>) -> Resolved {
+priv fn message_reference(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>) -> Resolved {
     let name = reference_name("", id, attribute)
-    let .Some(message) = b.messages.get_view(id) else {
+    let .Some(message) = t.messages.get_view(id) else {
         note(mut scope, .UnknownMessage, id)
         return .Missing(move name)
     }
     if attribute is .Some(wanted) {
         for found in message.attributes {
-            if found.id == wanted { return follow(b, args, mut scope, move name, found.value) }
+            if found.id == wanted { return follow(t, h, args, mut scope, move name, found.value) }
         }
         note(mut scope, .UnknownAttribute, name)
         return .Missing(move name)
@@ -177,12 +177,12 @@ priv fn message_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id
         note(mut scope, .NoValue, id)
         return .Missing(move name)
     }
-    follow(b, args, mut scope, move name, value)
+    follow(t, h, args, mut scope, move name, value)
 }
 
-priv fn term_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>, arguments: Option<CallArguments>) -> Resolved {
+priv fn term_reference(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, id: str, attribute: Option<str>, arguments: Option<CallArguments>) -> Resolved {
     let name = reference_name("-", id, attribute)
-    let .Some(term) = b.terms.get_view(id) else {
+    let .Some(term) = t.terms.get_view(id) else {
         note(mut scope, .UnknownTerm, "-$id")
         return .Missing("-$id")
     }
@@ -200,13 +200,13 @@ priv fn term_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: s
         for candidate in term.attributes {
             if candidate.id == wanted {
                 known = true
-                found = follow(b, args, mut scope, name.clone(), candidate.value)
+                found = follow(t, h, args, mut scope, name.clone(), candidate.value)
                 break
             }
         }
         if !known { note(mut scope, .UnknownAttribute, name) }
     } else {
-        found = follow(b, args, mut scope, move name, term.value)
+        found = follow(t, h, args, mut scope, move name, term.value)
     }
     scope.term_args = move outer
     found
@@ -218,19 +218,19 @@ priv fn reference_name(sigil: str, id: str, attribute: Option<str>) -> str {
 }
 
 /// Resolves a referenced pattern unless it is already being resolved.
-priv fn follow(b: Bundle, args: Map<str, Value>, mut scope: Scope, move name: str, value: Pattern) -> Resolved {
+priv fn follow(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, move name: str, value: Pattern) -> Resolved {
     if scope.path.contains(name) {
         note(mut scope, .Cyclic, "")
         return .Missing("???")
     }
     scope.path.push(move name)
-    let text = resolve_pattern(b, args, mut scope, value)
+    let text = resolve_pattern(t, h, args, mut scope, value)
     scope.path.truncate(scope.path.len() - 1)
     .Value(.Str(move text))
 }
 
-priv fn function_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, id: str, arguments: CallArguments) -> Resolved {
-    let custom = b.functions.get_view(id)
+priv fn function_reference(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, id: str, arguments: CallArguments) -> Resolved {
+    let custom = h.functions.get_view(id)
     if custom is .None && id != "NUMBER" && id != "DATETIME" {
         note(mut scope, .UnknownFunction, "$id()")
         return .Missing("$id()")
@@ -239,7 +239,7 @@ priv fn function_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, i
     let positional: Vec<Value> = []
     let first_missing: Option<str> = .None
     for i in 0..arguments.positional.len() {
-        match move resolve(b, args, mut scope, arguments.positional[i]) {
+        match move resolve(t, h, args, mut scope, arguments.positional[i]) {
             .Value(value) => positional.push(move value),
             .Missing(fallback) => {
                 if i == 0 { first_missing = .Some(move fallback) }
@@ -251,7 +251,7 @@ priv fn function_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, i
     for pair in arguments.named {
         named.insert(pair.name.clone(), literal_value(pair.value))
     }
-    let call = Args { positional, named, locale: b.locale.clone() }
+    let call = Args { positional, named, locale: t.locale.clone() }
 
     let result: Result<Value, FunctionError> = if custom is .Some(function) {
         let run = function.run
@@ -271,11 +271,11 @@ priv fn function_reference(b: Bundle, args: Map<str, Value>, mut scope: Scope, i
     .Missing("$id()")
 }
 
-priv fn select(b: Bundle, args: Map<str, Value>, mut scope: Scope, selector: Expression, variants: Vec<Variant>) -> Resolved {
+priv fn select(t: Bundle, h: Hooks, args: Map<str, Value>, mut scope: Scope, selector: Expression, variants: Vec<Variant>) -> Resolved {
     let chosen: Option<u64> = .None
-    if resolve(b, args, mut scope, selector) is .Value(value) {
+    if resolve(t, h, args, mut scope, selector) is .Value(value) {
         for i in 0..variants.len() {
-            if matches(b.plurals, value, variants[i].key) {
+            if matches(t.plurals, value, variants[i].key) {
                 chosen = .Some(i)
                 break
             }
@@ -283,7 +283,7 @@ priv fn select(b: Bundle, args: Map<str, Value>, mut scope: Scope, selector: Exp
     }
     for i in 0..variants.len() {
         let picked = if chosen is .Some(found) { i == found } else { variants[i].is_default }
-        if picked { return .Value(.Str(resolve_pattern(b, args, mut scope, variants[i].value))) }
+        if picked { return .Value(.Str(resolve_pattern(t, h, args, mut scope, variants[i].value))) }
     }
     .Missing("???")
 }

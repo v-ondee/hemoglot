@@ -1,0 +1,112 @@
+// A translator whose language changes while the program runs.
+namespace hemoglot
+
+/// Where `Translator.Switchable` reads FTL from. The app writes the layer: the
+/// package reads no files itself.
+pub service Catalog {
+    /// The locales the app has strings for.
+    fn locales() -> Vec<str>;
+    /// The FTL of a locale, or `.None` if the app has none.
+    fn source(locale: str) -> Option<str>;
+    /// Sets up how one language formats: `hemoglot_dates.install`, functions of
+    /// the app's own, isolation. Runs once for each locale, when the translator
+    /// is provided.
+    fn prepare(locale: str, mut h: Hooks) {}
+}
+
+/// Loads a locale's strings when it is switched to. A message it lacks comes
+/// from `fallback`, formatted as `fallback` is. Until the first `switch_to`,
+/// every message is `{id}`.
+pub layer Translator.Switchable(fallback: str): Translator needs { Catalog } {
+    let prepared: Vec<Prepared> = prepare_all(fallback)
+    let loaded: std.sync.Mutex<Vec<Bundle>> = std.sync.Mutex.new([])
+
+    fn message(id: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+        loaded.with { mut bundles =>
+            if supplier(bundles, id, mut errors) is .Some(i) {
+                let h = prepared_for(prepared, bundles[i].locale)
+                bundles[i].format(prepared[h].hooks, id, args, mut errors)
+            } else {
+                "{$id}"
+            }
+        }
+    }
+
+    fn attribute(id: str, attr: str, args: Map<str, Value>, mut errors: Vec<Error>) -> str {
+        loaded.with { mut bundles =>
+            if supplier(bundles, id, mut errors) is .Some(i) {
+                let h = prepared_for(prepared, bundles[i].locale)
+                bundles[i].format_attribute(prepared[h].hooks, id, attr, args, mut errors)
+            } else {
+                "{$id.$attr}"
+            }
+        }
+    }
+
+    fn switch_to(locale: str, mut errors: Vec<Error>) -> bool {
+        // A locale `locales` left out has no hooks to format with.
+        if !has_locale_in(prepared, locale) { return false }
+        let .Some(source) = Catalog.source(locale) else { return false }
+        let next: Vec<Bundle> = []
+        next.push(load(locale, source, mut errors))
+        if fallback != locale {
+            if Catalog.source(fallback) is .Some(spare) {
+                next.push(load(fallback, spare, mut errors))
+            }
+        }
+        loaded.with { mut bundles => bundles = next.clone() }
+        true
+    }
+}
+
+/// Changes the language of the translator in use. `false` leaves it as it was:
+/// there are no strings for `locale`, or the translator cannot switch.
+pub fn switch_to(locale: str) -> bool needs { Translator } {
+    let errors: Vec<Error> = []
+    let switched = Translator.switch_to(locale, mut errors)
+    for error in move errors {
+        Translator.report(error)
+    }
+    switched
+}
+
+priv struct Prepared {
+    locale: str
+    hooks: Hooks
+}
+
+/// The hooks of every locale that may be shown, the fallback's among them.
+priv fn prepare_all(fallback: str) -> Vec<Prepared> needs { Catalog } {
+    let names = Catalog.locales()
+    if !names.contains(fallback) { names.push(fallback.clone()) }
+    let out: Vec<Prepared> = []
+    for name in names {
+        let hooks = Hooks.new()
+        Catalog.prepare(name, mut hooks)
+        out.push(Prepared { locale: name.clone(), hooks: move hooks })
+    }
+    out
+}
+
+priv fn load(locale: str, source: str, mut errors: Vec<Error>) -> Bundle {
+    let b = Bundle.new(locale)
+    errors.append_move(b.add_resource(parse(source)))
+    b
+}
+
+priv fn has_locale_in(prepared: Vec<Prepared>, locale: str) -> bool {
+    for p in prepared {
+        if p.locale == locale { return true }
+    }
+    false
+}
+
+/// Every loaded bundle has its locale prepared: `switch_to` checks the one asked
+/// for, and `prepare_all` adds the fallback.
+priv fn prepared_for(prepared: Vec<Prepared>, locale: str) -> u64 {
+    for i in 0..prepared.len() {
+        if prepared[i].locale == locale { return i }
+    }
+    assert false
+    0
+}

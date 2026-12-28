@@ -1,0 +1,40 @@
+namespace hemoglot_tz
+
+priv fn instant(text: str) -> std.time.Timestamp fails { std.Malformed } {
+    std.time.parse_rfc3339(text)?
+}
+
+/// The local time, its offset in minutes and whether it is daylight saving.
+priv fn read(z: TimeZone, at: str) -> str fails { std.Malformed } {
+    let value = z.from_utc(instant(at)?)
+    let .Some(zone) = value.zone else { return "no zone" }
+    "${value.at} ${zone.offset_minutes} ${zone.daylight} ${zone.id}"
+}
+
+test "a zone by its name knows its offsets through the year" {
+    provide { std.sys.Host } {
+        let paris = TimeZone.load("Europe/Paris")?
+        assert read(paris, "2026-01-15T12:00:00Z")? == "2026-01-15T13:00:00 60 false Europe/Paris"
+        assert read(paris, "2026-07-15T12:00:00Z")? == "2026-07-15T14:00:00 120 true Europe/Paris"
+    }
+}
+
+test "a name the system does not know" {
+    provide { std.sys.Host } {
+        for name in ["Mars/Olympus_Mons", "../etc/passwd", ""] {
+            let found = try { let _ = TimeZone.load(name)?; "" } catch { NoZone { id } => id }
+            assert found == name
+        }
+        assert (try TimeZone.load("Mars/Olympus_Mons")).is_err()
+    }
+}
+
+test "rules of the app's own, past midnight" {
+    let zone = TimeZone.new("Asia/Kolkata", time.TimeZone.fixed(19_800, "IST"))
+    assert read(zone, "2026-03-05T22:00:00Z")? == "2026-03-06T03:30:00 330 false Asia/Kolkata"
+}
+
+test "Ireland's daylight saving is its summer, however the data marks it" {
+    assert !in_daylight("Europe/Dublin", true, 0) && in_daylight("Europe/Dublin", false, 3600)
+    assert in_daylight("Europe/Paris", true, 7200) && !in_daylight("Europe/Paris", false, 3600)
+}

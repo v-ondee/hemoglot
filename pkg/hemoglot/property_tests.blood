@@ -1,0 +1,227 @@
+// What must hold for any input. A failure is shrunk and printed with a `bt1_`
+// token that replays it.
+namespace hemoglot
+
+/// Joins up to `max` of the fragments.
+priv fn soup(mut t: std.Tape, fragments: Vec<str>, max: u64) -> str {
+    let out = ""
+    let count = t.pick(max + 1)
+    for i in 0..count {
+        out.push(fragments[t.pick(fragments.len())])
+    }
+    out
+}
+
+/// Pieces of patterns, valid and broken, that reference each other.
+priv fn pattern_fragments() -> Vec<str> {
+    [
+        "text ", "{ $$n }", "{ $$s }", "{ $$gone }", "{ a }", "{ b }", "{ c.x }", "{ -t }",
+        "{ -t(k: 1) }", "{ -t.x }", "{ \"q\" }", "{ 1.50 }", "{ NUMBER($$n) }", "{ NUMBER($$s) }",
+        "{ DATETIME($$n) }", "{ NOPE() }", "{ $$n ->\n    [one] x\n   *[other] { b }\n }",
+        "{ $$s ->\n    [y] { a }\n   *[z] { c }\n }", "{", "}", "[", "*", "->", "\n  ", "\n",
+        "\n  .x = { a }", "\"", "\\",
+    ]
+}
+
+priv fn any_args(mut t: std.Tape) -> Map<str, Value> {
+    let args: Map<str, Value> = Map.new()
+    if t.bool() { args.insert("n", Value.int(t.pick(5).to_i64())) }
+    if t.bool() { args.insert("n", Value.float(1.5)) }
+    if t.bool() { args.insert("s", .Str("y")) }
+    args
+}
+
+priv fn times(text: str, mark: str) -> u64 {
+    text.split(mark).len() - 1
+}
+
+test "any resource formats, with its isolation marks paired" {
+    let fragments = pattern_fragments()
+    verify.property(seed: 1, trials: 2000) { mut t =>
+        let source = "a = ${soup(mut t, fragments, 5)}\nb = ${soup(mut t, fragments, 5)}\nc = ${soup(mut t, fragments, 3)}\n-t = ${soup(mut t, fragments, 3)}\n"
+        t.show("source", source)
+        let bundle = Bundle.new("en")
+        let _ = bundle.add_resource(parse(source))
+        let hooks = Hooks.new()
+        let args = any_args(mut t)
+        let paired = true
+        for id in ["a", "b", "c"] {
+            let errors: Vec<Error> = []
+            let text = bundle.format(hooks, id, args, mut errors)
+            let _ = bundle.format_attribute(hooks, id, "x", args, mut errors)
+            paired = paired && times(text, "\u{2068}") == times(text, "\u{2069}")
+        }
+        paired
+    }
+}
+
+test "messages written correctly are all read, whatever their text" {
+    let words: Vec<str> = ["a", "B", "7", " ", "é", "🌍", ".", ",", "=", "#", "-", "(", ")", ":", "\"", "$$", ">", "]", "*", "["]
+    verify.property(seed: 2, trials: 1000) { mut t =>
+        let source = ""
+        let texts: Vec<str> = []
+        let count = 1 + t.pick(5)
+        for i in 0..count {
+            // Letters on both ends: no leading `.`, `[` or `*` on a new line.
+            let text = "w${soup(mut t, words, 12)}w"
+            source.push("m$i = $text\n")
+            texts.push(move text)
+        }
+        t.show("source", source)
+        let bundle = Bundle.new("en")
+        if !bundle.add_resource(parse(source)).is_empty() { return false }
+        let hooks = Hooks.new()
+        let args: Map<str, Value> = Map.new()
+        let errors: Vec<Error> = []
+        let same = true
+        for i in 0..count {
+            same = same && bundle.format(hooks, "m$i", args, mut errors) == texts[i]
+        }
+        same && errors.is_empty()
+    }
+}
+
+priv fn formatted_number(locale: str, move amount: Value, options: str) -> str {
+    let bundle = Bundle.new(locale)
+    let _ = bundle.add_resource(parse("m = { NUMBER($$n$options) }"))
+    let hooks = Hooks.new()
+    hooks.set_isolating(false)
+    let args: Map<str, Value> = Map.new()
+    args.insert("n", move amount)
+    let errors: Vec<Error> = []
+    bundle.format(hooks, "m", args, mut errors)
+}
+
+test "grouping separators are all that English adds to an integer" {
+    verify.property(seed: 3, trials: 1000) { mut t =>
+        // Every bit pattern, the smallest integer among them.
+        let n = t.draw<i64>()
+        formatted_number("en", Value.int(n), "").replace(",", "") == "$n"
+    }
+}
+
+test "a rounded decimal is within half of its last place" {
+    verify.property(seed: 4, trials: 1000) { mut t =>
+        let n = t.pick(2_000_000_000).to_f64() / 997.0 - 1_000_000.0
+        let digits = t.pick(4)
+        let text = formatted_number("en", Value.float(n), ", maximumFractionDigits: $digits").replace(",", "")
+        t.show("text", text)
+        let read = std.num.parse_f64(text) ?? 1.0e18
+        let place = [1.0f64, 0.1, 0.01, 0.001][digits]
+        let off = if read > n { read - n } else { n - read }
+        off <= place * 0.5000001
+    }
+}
+
+test "negotiation answers with available locales, each once" {
+    let tags: Vec<str> = ["en", "en-US", "en-GB", "fr", "fr-CA", "zh-Hant", "zh-TW", "sr-Latn", "pt", "pt-BR", "*", "", "-", "x", "EN_us"]
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let requested: Vec<str> = []
+        let available: Vec<str> = []
+        for i in 0..t.pick(4) { requested.push(tags[t.pick(tags.len())].clone()) }
+        for i in 0..t.pick(6) {
+            let tag = tags[t.pick(tags.len())].clone()
+            if !available.contains(tag) { available.push(move tag) }
+        }
+        let strategy: Strategy = [Strategy.Filtering, Strategy.Matching, Strategy.Lookup][t.pick(3)]
+        let chosen = negotiate(requested, available, strategy, .Some("en"))
+        t.show("chosen", std.text.join(chosen, " "))
+        let seen: Vec<str> = []
+        for locale in chosen {
+            // The default is answered even when it is not listed as available.
+            if !(available.contains(locale) || locale == "en") || seen.contains(locale) { return false }
+            seen.push(locale.clone())
+        }
+        chosen.contains("en") || (strategy is .Lookup && chosen.len() == 1)
+    }
+}
+
+priv layer Catalog.Drawn(english: str, french: str): Catalog {
+    fn locales() -> Vec<str> { ["en", "fr"] }
+
+    fn source(locale: str) -> Option<str> {
+        match locale {
+            "en" => .Some(english.clone()),
+            "fr" => .Some(french.clone()),
+            _ => .None,
+        }
+    }
+}
+
+priv fn catalog_of(mut t: std.Tape, fragments: Vec<str>) -> str {
+    let out = ""
+    for id in ["a", "b", "c"] {
+        if t.bool() { out.push("$id = ${soup(mut t, fragments, 3)}\n") }
+    }
+    out
+}
+
+test "a switched translator says what a Localization of the same files says" {
+    let fragments = pattern_fragments()
+    verify.property(seed: 6, trials: 500) { mut t =>
+        let english = catalog_of(mut t, fragments)
+        let french = catalog_of(mut t, fragments)
+        t.show("english", english)
+        t.show("french", french)
+        let args = any_args(mut t)
+
+        let bundles: Vec<Bundle> = []
+        for pair in [("fr", french.clone()), ("en", english.clone())] {
+            let bundle = Bundle.new(pair.0)
+            let _ = bundle.add_resource(parse(pair.1))
+            bundles.push(move bundle)
+        }
+        let direct = Localization.new(move bundles, Hooks.new())
+
+        let same = true
+        provide { Catalog.Drawn(english, french), Translator.Switchable("en") } {
+            let _ = switch_to("fr")
+            for id in ["a", "b", "c", "d"] {
+                let wanted: Vec<Error> = []
+                let got: Vec<Error> = []
+                same = same && direct.format(id, args, mut wanted) == Translator.message(id, args, mut got)
+                same = same && wanted.len() == got.len()
+                same = same && direct.format_attribute(id, "x", args, mut wanted) == Translator.attribute(id, "x", args, mut got)
+            }
+        }
+        same
+    }
+}
+
+/// Whether following references from `from` comes back to a message on the way.
+/// Bit `j` of `refs[i]` says that message `i` references message `j`.
+priv fn meets_cycle(refs: Vec<u64>, from: u64, on_path: u64) -> bool {
+    if (on_path >> from) & 1 == 1 { return true }
+    for next in 0..refs.len() {
+        if (refs[from] >> next) & 1 == 1 && meets_cycle(refs, next, on_path | (1 << from)) { return true }
+    }
+    false
+}
+
+test "a cycle is reported exactly when the references have one" {
+    verify.property(seed: 7, trials: 2000) { mut t =>
+        let refs: Vec<u64> = []
+        let source = ""
+        for i in 0..4 {
+            let mask = t.pick(16)
+            refs.push(mask)
+            source.push("m$i = x")
+            for j in 0..4 {
+                if (mask >> j) & 1 == 1 { source.push("{ m$j }") }
+            }
+            source.push("\n")
+        }
+        t.show("source", source)
+        let bundle = Bundle.new("en")
+        let _ = bundle.add_resource(parse(source))
+        let errors: Vec<Error> = []
+        let text = bundle.format(Hooks.new(), "m0", Map.new(), mut errors)
+        // Four messages stay far below the placeable limit unless a cycle is followed.
+        if text == "{???}" { return false }
+        let reported = false
+        for error in errors {
+            if error.kind == .Cyclic { reported = true }
+        }
+        reported == meets_cycle(refs, 0, 0)
+    }
+}
