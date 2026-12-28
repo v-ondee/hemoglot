@@ -80,7 +80,7 @@ In a workspace, `grants` go in `workspace.blood`.
 
 ## Work on it
 
-Needs Blood 0.0.24. Run from the repository root:
+Needs Blood 0.0.26. Run from the repository root:
 
 ```sh
 blood check
