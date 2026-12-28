@@ -1,33 +1,35 @@
-/// Hemoglot banner: the name, and one message as five bundles print it.
+/// Hemoglot banner: the name, and one message as five bundles print it, set the
+/// way https://blood-lang.org/ sets a page.
 /// Every sentence is Hemoglot's own output. Layout: 960 x 320 points.
 /// Render: ./target/hemoglot_banner --size 1920x640 --scale 2 --still banner.png --at f0
 namespace bloodshot.hemoglot_banner
 
-priv const BG: ui.Color = ui.Color.srgb(17u8, 14u8, 19u8, 1.0)
-priv const PAPER: ui.Color = ui.Color.srgb(244u8, 238u8, 228u8, 1.0)
-priv const DIM: ui.Color = ui.Color.srgb(140u8, 130u8, 142u8, 1.0)
-priv const LINE: ui.Color = ui.Color.srgb(44u8, 37u8, 48u8, 1.0)
-priv const RED: ui.Color = ui.Color.srgb(232u8, 66u8, 82u8, 1.0)
-priv const CHIP: ui.Color = ui.Color.srgb(146u8, 36u8, 54u8, 1.0)
-
-priv fn put(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
-    bloodshot.draw_text_spec(mut v, mut stage, key, text, bloodshot.TextSpec { x, y, size_pt: size, face, ink })
-}
-
-priv fn panel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
-    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
-}
+/// The five sentence rows.
+priv const TOP: f32 = 40.0
+priv const STEP: f32 = 42.0
 
 @derive(Copy)
-pub struct Banner {}
+pub struct Banner {
+    pub a_w: f32, pub fluent_w: f32, pub for_w: f32, pub blood_w: f32
+}
 
 impl bloodshot.Painter for Banner {
     fn draw(b: Banner, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
-        let root_st = v.style(ui.Style { bg: .Some(BG) })
+        let root_st = v.style(ui.Style { bg: .Some(bloodshot.hemoglot_style.BG) })
         v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
-            put(mut v, mut stage, "name", "Hemoglot", 56.0, 76.0, 80.0, ui.FACE_BOLD, PAPER)
-            panel(mut v, "drop", 60.0, 190.0, 56.0, 4.0, 2.0, RED)
-            put(mut v, mut stage, "tag", "Project Fluent localization for Blood", 58.0, 214.0, 19.0, ui.FACE_MEDIUM, DIM)
+            bloodshot.hemoglot_style.stars(mut v, 960.0, 250.0, 70u64)
+            // Slots: 1 the drop, 5..8 the ground's steps.
+            stage.image(1u32, ui.Rect.new(46.0, 66.0, 50.0, 74.0), 1.0)
+            bloodshot.hemoglot_style.put(mut v, mut stage, "name", "HEMOGLOT", 108.0, 50.0, 76.0, bloodshot.hemoglot_style.WORD, bloodshot.hemoglot_style.RED)
+
+            bloodshot.hemoglot_style.put(mut v, mut stage, "a", "a ", 48.0, 166.0, 17.0, bloodshot.hemoglot_style.MONO, bloodshot.hemoglot_style.PAPER)
+            let fx = 48.0 + b.a_w
+            bloodshot.hemoglot_style.torn(mut stage, 3u64, fx, 166.0, b.fluent_w + 10.0, 22.0, bloodshot.hemoglot_style.DEEP, 1.0)
+            bloodshot.hemoglot_style.put(mut v, mut stage, "fluent", "PROJECT FLUENT", fx + 5.0, 168.0, 15.0, bloodshot.hemoglot_style.BOLD, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+            bloodshot.hemoglot_style.put(mut v, mut stage, "for", "localization for ", 48.0, 196.0, 17.0, bloodshot.hemoglot_style.MONO, bloodshot.hemoglot_style.PAPER)
+            let bx = 48.0 + b.for_w
+            bloodshot.hemoglot_style.torn(mut stage, 11u64, bx, 196.0, b.blood_w + 10.0, 22.0, bloodshot.hemoglot_style.DEEP, 1.0)
+            bloodshot.hemoglot_style.put(mut v, mut stage, "blood", "BLOOD", bx + 5.0, 198.0, 15.0, bloodshot.hemoglot_style.BOLD, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
 
             let cats = ["other", "other", "few", "two", "other"]
             let said = [
@@ -38,26 +40,46 @@ impl bloodshot.Painter for Banner {
                 "未読メッセージが2件あります。"
             ]
             for i in 0..5 {
-                let y = 52.0 + i.to_f32() * 46.0
-                if i > 0 { panel(mut v, "sep$i", 522.0, y - 11.0, 382.0, 1.0, 0.0, LINE) }
+                let y = TOP + i.to_f32() * STEP
+                if i > 0 { bloodshot.hemoglot_style.panel(mut v, "sep$i", 480.0, y - 9.0, 432.0, 1.0, 0.0, bloodshot.hemoglot_style.LINE) }
                 let cat = cats[i]
-                let hot: ui.Color = if i == 2 || i == 3 { CHIP } else { LINE }
-                panel(mut v, "chip$i", 522.0, y + 2.0, 54.0, 20.0, 10.0, hot)
-                put(mut v, mut stage, "cat$i", cat, 549.0 - cat.len().to_f32() * 3.3, y + 5.0, 11.0, ui.FACE_MONO, PAPER)
-                put(mut v, mut stage, "said$i", said[i], 594.0, y, 18.0, ui.FACE_MEDIUM, PAPER)
+                let hot = i == 2 || i == 3
+                bloodshot.hemoglot_style.chip(mut v, mut stage, "chip$i", 23u64 + i, 480.0, y + 1.0, 58.0, 22.0, if hot { 1.0 } else { 0.0 })
+                let ink: ui.Color = if hot { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { bloodshot.hemoglot_style.DIM }
+                bloodshot.hemoglot_style.put(mut v, mut stage, "cat$i", cat, 509.0 - cat.len().to_f32() * 3.6, y + 5.0, 12.0, bloodshot.hemoglot_style.BOLD, ink)
+                bloodshot.hemoglot_style.put(mut v, mut stage, "said$i", said[i], 558.0, y + 2.0, 17.0, bloodshot.hemoglot_style.MONO, bloodshot.hemoglot_style.PAPER)
+            }
+            // The ground the page stands on.
+            for i in 0..4 {
+                let h = 16.0 + i.to_f32() * 10.0
+                stage.image(5u32 + i.to_u32(), ui.Rect.new(48.0 + i.to_f32() * 216.0, 300.0 - h, 216.0, h), 1.0)
             }
         }
     }
 }
 
-pub fn hemoglot_banner_scene() -> bloodshot.Scene<Banner> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+pub fn hemoglot_banner_scene() -> bloodshot.Scene<Banner> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    bloodshot.hemoglot_style.register_faces()
+    let images: Vec<bloodshot.ImageSpec> = [
+        bloodshot.hemoglot_style.block(1u32, "drop", bloodshot.hemoglot_style.Block { drop: true, ..bloodshot.hemoglot_style.red(100u32, 148u32, 1.0, 0.8) })?
+    ].to_vec()
+    for i in 0u32..4u32 {
+        images.push(bloodshot.hemoglot_style.block(5u32 + i, "step$i", bloodshot.hemoglot_style.white(432u32, 32u32 + i * 20u32, 0.75, 0.12))?)
+    }
     let seq = bloodshot.Seq.new()
     let _ = seq.beat("Banner")
     seq.seek(bloodshot.ms(100))
     bloodshot.Scene<Banner> {
         title: "Hemoglot banner", duration_ns: bloodshot.ms(100), tl: seq.compile_timeline()?
         spec: bloodshot.CanvasSpec.hd1080p60()
-        rig: Banner {}
+        rig: Banner {
+            a_w: bloodshot.exact_advance("a ", 17.0, bloodshot.hemoglot_style.MONO)
+            fluent_w: bloodshot.exact_advance("PROJECT FLUENT", 15.0, bloodshot.hemoglot_style.BOLD)
+            for_w: bloodshot.exact_advance("localization for ", 17.0, bloodshot.hemoglot_style.MONO)
+            blood_w: bloodshot.exact_advance("BLOOD", 15.0, bloodshot.hemoglot_style.BOLD)
+        }
+        images: move images
+        fonts: bloodshot.hemoglot_style.faces()
         audio: []
     }
 }
