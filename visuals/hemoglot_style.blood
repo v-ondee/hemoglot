@@ -1,0 +1,286 @@
+/// The look of https://blood-lang.org/, shared by the Hemoglot banner and film:
+/// its colors and faces, torn red stamps, and dot-matrix blocks.
+/// Copy into Bloodshot's src/examples/flagship/ beside the file that uses it.
+namespace bloodshot.hemoglot_style
+
+pub const BG: ui.Color = ui.Color.srgb(10u8, 10u8, 10u8, 1.0)
+/// Type on a red stamp.
+pub const INK: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+pub const PAPER: ui.Color = ui.Color.srgb(227u8, 225u8, 221u8, 1.0)
+pub const DIM: ui.Color = ui.Color.srgb(140u8, 138u8, 136u8, 1.0)
+pub const LINE: ui.Color = ui.Color.srgb(52u8, 50u8, 48u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(232u8, 42u8, 68u8, 1.0)
+pub const HOT: ui.Color = ui.Color.srgb(255u8, 66u8, 88u8, 1.0)
+pub const TAN: ui.Color = ui.Color.srgb(168u8, 161u8, 149u8, 1.0)
+pub const GOLD: ui.Color = ui.Color.srgb(209u8, 188u8, 140u8, 1.0)
+
+/// The stamp behind light type, deep enough to read on.
+pub const DEEP: ui.Color = ui.Color.srgb(178u8, 26u8, 50u8, 1.0)
+
+/// Blood's faces, as Bloodshot ships them.
+pub const WORD: u8 = 16u8
+pub const MONO: u8 = 17u8
+pub const BOLD: u8 = 18u8
+
+const ANTON: str = "assets/fonts/anton.ttf"
+const KINKY: str = "assets/fonts/openmono-kinky-400.ttf"
+const KINKY_BOLD: str = "assets/fonts/openmono-brand-700.ttf"
+
+/// Registers the faces for measuring; `faces` binds them for drawing.
+pub fn register_faces() needs { bloodshot.TextHost } {
+    assert bloodshot.register_font_file(ANTON, WORD)
+    assert bloodshot.register_font_file(KINKY, MONO)
+    assert bloodshot.register_font_file(KINKY_BOLD, BOLD)
+}
+
+pub fn faces() -> Vec<bloodshot.FontSpec> {
+    [
+        bloodshot.FontSpec { slot: WORD, spec: ANTON }
+        bloodshot.FontSpec { slot: MONO, spec: KINKY }
+        bloodshot.FontSpec { slot: BOLD, spec: KINKY_BOLD }
+    ].to_vec()
+}
+
+/// A repeatable 0..1 for one cell of one seeded pattern.
+pub fn noise(seed: u64, i: u64) -> f32 {
+    let a = (seed * 374761393u64 + i * 668265263u64 + 1013u64) % 2147483647u64
+    let b = (a * a + a * 3u64 + 7u64) % 1000003u64
+    b.to_f32() / 1000003.0
+}
+
+// ── Textured blocks ─────────────────────────────────────────────────────────
+
+/// What a block is made of: tiny letters, or an ordered dither.
+pub const LETTERS: bool = true
+
+/// How one block is lit: a bright `edge` along the top, then a texture that falls
+/// from `top` to `foot` brightness. `drop` cuts it to Blood's drop.
+@derive(Copy)
+pub struct Block {
+    pub w: u32, pub h: u32
+    pub r: u8, pub g: u8, pub b: u8
+    pub top: f32, pub foot: f32
+    pub edge: u32 = 2u32
+    pub drop: bool = false
+}
+
+/// Latin, Cyrillic, Greek and FTL punctuation, 3 by 5, one bit a pixel.
+priv const GLYPHS: [u64; 28] = [
+    11245u64, 31143u64, 31140u64, 14699u64, 23533u64, 23469u64, 27565u64, 14478u64, 29842u64, 23186u64, 29351u64, 24557u64, 15229u64, 23549u64, 15213u64, 15085u64, 31597u64, 12154u64, 30887u64, 9583u64, 11093u64, 17581u64, 15518u64, 13715u64, 25814u64, 2728u64, 25255u64, 31118u64
+]
+
+/// One letter's cell, in pixels; each bit of a glyph is `DOT` pixels square.
+priv const CELL_W: u32 = 6u32
+priv const CELL_H: u32 = 9u32
+priv const DOT: f32 = 1.5
+
+priv fn inside_drop(k: Block, x: f32, y: f32) -> bool {
+    let h = k.h.to_f32()
+    let r = k.w.to_f32() * 0.5
+    let cx = x - r
+    let cy = y - (h - r)
+    if cy >= 0.0 { return cx * cx + cy * cy <= r * r }
+    // Above the belly the sides run straight to the tip.
+    let reach = h - r
+    let lift = r / reach
+    let touch_y = -r * lift
+    let touch_x = r * std.f32.sqrt(1.0 - lift * lift)
+    let along = y / (reach + touch_y)
+    y >= 0.0 && std.f32.abs(cx) <= (if cy > touch_y { std.f32.sqrt(r * r - cy * cy) } else { touch_x * along })
+}
+
+/// Where (px, py) falls in an 8 by 8 Bayer matrix, as a 0..1 threshold.
+priv fn bayer(px: u32, py: u32) -> f32 {
+    let x = px % 8u32
+    let y = py % 8u32
+    let v: u32 = 0u32
+    for i in 0u32..3u32 {
+        let bx = (x >> i) & 1u32
+        let by = (y >> i) & 1u32
+        v = v * 4u32 + (bx ^ by) * 2u32 + by
+    }
+    (v.to_f32() + 0.5) / 64.0
+}
+
+/// One of four shades of the block's own color, picked per letter.
+priv fn shade_of(k: Block, seed: u64, cell: u64) -> (u8, u8, u8) {
+    let pick = noise(seed + 9u64, cell)
+    let lift: f32 = if pick < 0.25 { 0.32 } else { 0.0 }
+    let keep: f32 = if pick < 0.5 { 1.0 } else if pick < 0.75 { 0.74 } else { 0.52 }
+    (tone(k.r, lift, keep), tone(k.g, lift, keep), tone(k.b, lift, keep))
+}
+
+/// One channel, lifted toward white and then dimmed.
+priv fn tone(c: u8, lift: f32, keep: f32) -> u8 { ((c.to_f32() + (255.0 - c.to_f32()) * lift) * keep).to_u8() }
+
+/// How much of pixel (x, y) of a cell its glyph covers.
+priv fn glyph_cover(glyph: u64, x: u32, y: u32) -> f32 {
+    let hit: f32 = 0.0
+    for i in 0u32..4u32 {
+        let gx = ((x.to_f32() + 0.25 + 0.5 * (i % 2u32).to_f32()) / DOT).to_u32()
+        let gy = ((y.to_f32() + 0.25 + 0.5 * (i / 2u32).to_f32()) / DOT).to_u32()
+        if gx < 3u32 && gy < 5u32 && (glyph >> (14u32 - (gy * 3u32 + gx)).to_u64()) & 1u64 == 1u64 { hit += 0.25 }
+    }
+    hit
+}
+
+priv fn block_pixels(k: Block, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity((k.w * k.h * 4u32).to_u64())
+    for py in 0u32..k.h {
+        let depth = py.to_f32() / k.h.to_f32()
+        let level = k.top + (k.foot - k.top) * depth
+        for px in 0u32..k.w {
+            let r = k.r
+            let g = k.g
+            let b = k.b
+            let a: f32 = 0.0
+            if LETTERS {
+                let cell = ((py / CELL_H) * 4099u32 + px / CELL_W).to_u64()
+                let glyph = GLYPHS[(noise(seed, cell) * GLYPHS.len.to_f32()).to_u64() % GLYPHS.len]
+                let cover = glyph_cover(glyph, px % CELL_W, py % CELL_H)
+                // The drop keeps a faint body, so its outline reads from afar.
+                let body: f32 = if k.drop { 0.5 } else { 0.0 }
+                let lit = ui.clamp01(level * (0.6 + 0.9 * noise(seed + 3u64, cell)))
+                a = body + (lit - body) * cover
+                if cover > 0.0 {
+                    let (lr, lg, lb) = shade_of(k, seed, cell)
+                    r = lr
+                    g = lg
+                    b = lb
+                }
+            } else {
+                a = if level > bayer(px / 2u32, py / 2u32) { 1.0 } else { 0.0 }
+            }
+            if py < k.edge && !k.drop { a = ui.clamp01(k.top * 1.6) }
+            if k.drop && !inside_drop(k, px.to_f32() + 0.5, py.to_f32() + 0.5) { a = 0.0 }
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            out.push((a * 255.0).to_u8())
+        }
+    }
+    out
+}
+
+/// Writes one block under target/ and returns the image asset for `slot`.
+pub fn block(slot: u32, name: str, k: Block) -> bloodshot.ImageSpec needs { std.sys.Fs } fails { bloodshot.Error } {
+    let path = "target/hemoglot_$name.png"
+    bloodshot.save_rgba_png(path, k.w, k.h, block_pixels(k, slot.to_u64() * 31u64))?
+    bloodshot.ImageSpec { slot, path }
+}
+
+pub fn white(w: u32, h: u32, top: f32, foot: f32) -> Block { Block { w, h, r: 236u8, g: 234u8, b: 228u8, top, foot } }
+
+pub fn red(w: u32, h: u32, top: f32, foot: f32) -> Block { Block { w, h, r: 236u8, g: 40u8, b: 66u8, top, foot } }
+
+/// A red spark: a hot core inside a soft halo.
+pub fn spark(slot: u32) -> bloodshot.ImageSpec needs { std.sys.Fs } fails { bloodshot.Error } {
+    let side = 64u32
+    let out: Vec<u8> = Vec.with_capacity((side * side * 4u32).to_u64())
+    for py in 0u32..side {
+        for px in 0u32..side {
+            let dx = px.to_f32() - 31.5
+            let dy = py.to_f32() - 31.5
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let halo = ui.clamp01(1.0 - d / 31.0)
+            let core = ui.clamp01(7.0 - d)
+            out.push(255u8)
+            out.push((70.0 + 150.0 * core).to_u8())
+            out.push((92.0 + 130.0 * core).to_u8())
+            out.push((ui.clamp01(halo * halo * 0.9 + core) * 255.0).to_u8())
+        }
+    }
+    let path = "target/hemoglot_spark.png"
+    bloodshot.save_rgba_png(path, side, side, out)?
+    bloodshot.ImageSpec { slot, path }
+}
+
+// ── Drawn shapes ────────────────────────────────────────────────────────────
+
+/// Room for one line in these faces: OpenMono is 0.6 em a character, Anton is
+/// narrower, and the CJK fallback is a full em.
+priv fn run_width(text: str, size: f32) -> f32 {
+    let em: f32 = 0.0
+    for c in text.chars() { em += if c < '\u{3000}' { 0.62 } else { 1.04 } }
+    em * size + 8.0
+}
+
+pub fn put(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
+    if ink.a <= 0.004 { return }
+    let h = size * (if face == WORD { 1.55 } else { 1.35 })
+    // The mono faces stretch Arabic apart, so it keeps the system face.
+    let used: u8 = face
+    for c in text.chars() { if c >= '\u{600}' && c <= '\u{6FF}' { used = ui.FACE_MEDIUM } }
+    let w = if used == face { run_width(text, size) } else { bloodshot.text_w(text, size, used) + 12.0 }
+    let g = stage.place_at(mut v, key, x, y, w, h)
+    let st = v.style(ui.Style { font: ui.Font.sized(size, used), color: .Some(ink) })
+    v.text_box("t", text, ui.Sizing.Fixed { pt: w }, ui.Sizing.Fixed { pt: h }, st)
+    v.end(move g)
+}
+
+pub fn panel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+/// A red plate with torn edges, the site's ink stamp. It also underlines a tab.
+pub fn stamp(mut stage: bloodshot.Stage, seed: u64, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+    torn(mut stage, seed, x, y, w, h, RED, alpha)
+}
+
+pub fn torn(mut stage: bloodshot.Stage, seed: u64, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, alpha: f32) {
+    if w < 1.0 || alpha <= 0.004 { return }
+    let core: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x, y }
+        ui.canvas.Pt { x: x + w, y }
+        ui.canvas.Pt { x: x + w, y: y + h }
+        ui.canvas.Pt { x, y: y + h }
+    ]
+    stage.fill_polygon(core, ink, alpha)
+    let steps = (w / 5.0).to_u64() + 1u64
+    let dx = w / steps.to_f32()
+    for i in 0..steps {
+        let a = x + i.to_f32() * dx
+        let b = a + dx
+        // Each tooth reaches into the core, so no seam shows between them.
+        let top: [ui.canvas.Pt] = [
+            ui.canvas.Pt { x: a, y: y - noise(seed, i) * 1.7 }
+            ui.canvas.Pt { x: b, y: y - noise(seed, i + 1u64) * 1.7 }
+            ui.canvas.Pt { x: b, y: y + 1.5 }
+            ui.canvas.Pt { x: a, y: y + 1.5 }
+        ]
+        stage.fill_polygon(top, ink, alpha)
+        let bottom: [ui.canvas.Pt] = [
+            ui.canvas.Pt { x: a, y: y + h - 1.5 }
+            ui.canvas.Pt { x: b, y: y + h - 1.5 }
+            ui.canvas.Pt { x: b, y: y + h + noise(seed + 1u64, i + 1u64) * 1.7 }
+            ui.canvas.Pt { x: a, y: y + h + noise(seed + 1u64, i) * 1.7 }
+        ]
+        stage.fill_polygon(bottom, ink, alpha)
+    }
+}
+
+/// A category mark: underlined like a closed tab while it holds, a red stamp
+/// when it changes.
+pub fn chip(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, seed: u64, x: f32, y: f32, w: f32, h: f32, heat: f32) {
+    panel(mut v, key, x, y + h - 1.0, w, 1.0, 0.0, bloodshot.mix_color(LINE, DEEP, heat))
+    torn(mut stage, seed, x, y, w, h, DEEP, heat)
+}
+
+/// The ▸ that points at what to watch.
+pub fn pointer(mut stage: bloodshot.Stage, x: f32, y: f32, size: f32, alpha: f32) {
+    let tri: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x, y }
+        ui.canvas.Pt { x: x + size * 0.85, y: y + size * 0.5 }
+        ui.canvas.Pt { x, y: y + size }
+    ]
+    stage.fill_polygon(tri, RED, alpha)
+}
+
+/// A few faint stars in the ground above and between things.
+pub fn stars(mut v: ui.View<bloodshot.PreviewMsg>, w: f32, h: f32, count: u64) {
+    for i in 0..count {
+        let size: f32 = if noise(41u64, i) > 0.86 { 2.0 } else { 1.0 }
+        let shade = 0.12 + 0.34 * noise(43u64, i)
+        panel(mut v, "star$i", noise(47u64, i) * w, noise(53u64, i) * h, size, size, 0.0, bloodshot.mix_color(BG, PAPER, shade))
+    }
+}

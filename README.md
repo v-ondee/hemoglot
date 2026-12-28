@@ -34,7 +34,7 @@ To change the language while the program runs, give `Translator.Switchable` a
 
 Upgrading from 0.1.0: see the [changelog](CHANGELOG.md).
 
-![One message formatted in five languages, then numbers and dates](visuals/hemoglot.gif)
+![One message formatted in five languages, then numbers and dates](visuals/hemoglot.webp)
 
 [How these visuals are built](visuals/README.md)
 
